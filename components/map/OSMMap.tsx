@@ -20,6 +20,10 @@ export type MapMarkerSpec = {
   avatarUrl?: string;
   /** Sport glyph shown as a small badge on the pin (font-independent). */
   emoji?: string;
+  /** "me" is the viewer's own GPS position. It renders as a pulsing dot and is
+   *  kept OUT of clustering — it isn't an activity, so merging it into a count
+   *  bubble would both hide it and inflate the count. */
+  variant?: "me";
 };
 
 export type OSMMapProps = {
@@ -35,6 +39,10 @@ export type OSMMapProps = {
   onClusterPress?: (memberIds: string[], point: { x: number; y: number }) => void;
   recenterToken?: number;
   fixedRadiusMiles?: number;
+  /** True while a single post's detail is open (the map has flown in tight on
+   *  it). Toggling this true→false restores the viewer's pre-focus pan/zoom
+   *  instead of snapping back to the default radius view. */
+  focused?: boolean;
   children?: ReactNode;
 };
 

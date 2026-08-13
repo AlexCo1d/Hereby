@@ -5,6 +5,7 @@ import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Button } from "../../components/common/Button";
+import { takePendingDeepLink } from "../../services/deepLink";
 import { useAuth } from "../../stores/auth";
 import { colors } from "../../constants/theme";
 
@@ -64,7 +65,17 @@ export default function VerifyScreen() {
       // Read the FRESH flag — verifyOtp updates hasFinishedOnboarding from the
       // user's DB row (supabase) so new accounts always hit onboarding.
       const onboarded = useAuth.getState().hasFinishedOnboarding;
-      router.replace(onboarded ? "/(tabs)/discover" : "/(onboarding)/profile");
+      // Returning users who arrived via a deep link (an /order/[id] in an email,
+      // or a shared /provider/[id]) go straight back to it. A brand-new user has
+      // to finish onboarding first, so the link is left UNCONSUMED for the last
+      // onboarding step to pick up — otherwise someone who signed up to join a
+      // shared activity is dumped on Discover having lost it.
+      if (onboarded) {
+        const pending = takePendingDeepLink();
+        router.replace((pending ?? "/(tabs)/discover") as any);
+      } else {
+        router.replace("/(onboarding)/profile");
+      }
     } catch (e: any) {
       setError(e?.message ?? "Invalid or expired code");
       setDigits(Array(OTP_LENGTH).fill(""));

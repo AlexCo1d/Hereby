@@ -10,8 +10,9 @@ import { router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Avatar } from "../common/Avatar";
+import { PushOptInCard } from "../common/PushOptInCard";
 import { api } from "../../services/api";
-import type { Notification } from "../../services/types";
+import { notificationPredicate, type Notification } from "../../services/types";
 import { colors } from "../../constants/theme";
 
 function timeAgo(iso: string) {
@@ -47,10 +48,36 @@ export function NotificationList({ onChanged }: { onChanged?: () => void }) {
         await api.markNotificationRead(n.id);
         refresh();
       }
-      // Order requests jump to the order detail (accept/decline); note replies
-      // jump to the post's public-note thread, highlighting the reply.
-      if (n.kind === "order_request" && n.orderId) {
+      // Jump target depends on the kind:
+      //   • order-scoped lifecycle kinds → the order detail (accept, check in,
+      //     see who cancelled)
+      //   • post-scoped kinds (group full, 3h decision, post cancelled) → the
+      //     post page, where the host confirms / free-cancels
+      //   • note replies / notes → the post's public-note thread
+      const ORDER_KINDS = new Set([
+        "order_request",
+        "order_accepted",
+        "checkin_open",
+        "order_cancelled",
+        "nudge",
+      ]);
+      const POST_KINDS = new Set(["group_full", "start_decision", "post_cancelled"]);
+      if (n.kind === "friend_request") {
+        // Accept/Ignore live in the Friends list, not on the asker's profile.
+        router.push("/(tabs)/chat?tab=friends" as any);
+      } else if (n.kind === "friend_accepted") {
+        router.push(`/user/${n.actor.id}` as any);
+      } else if (n.kind === "rating_received") {
+        // The order page says nothing about a rating you were given; the
+        // received list is where the stars and the comment actually are.
+        router.push({
+          pathname: "/ratings/[id]",
+          params: { id: n.userId, direction: "received" },
+        } as any);
+      } else if (ORDER_KINDS.has(n.kind) && n.orderId) {
         router.push(`/order/${n.orderId}` as any);
+      } else if (POST_KINDS.has(n.kind)) {
+        router.push(`/provider/${n.postId}` as any);
       } else {
         router.push(`/provider/${n.postId}?note=${n.noteId}` as any);
       }
@@ -73,7 +100,12 @@ export function NotificationList({ onChanged }: { onChanged?: () => void }) {
 
   if (items.length === 0) {
     return (
-      <View className="items-center px-8 pt-16">
+      <View className="flex-1">
+        {/* Still worth offering here: an empty list is exactly the state where
+            someone assumes nothing has happened, when in fact nothing has
+            reached them. */}
+        <PushOptInCard />
+        <View className="items-center px-8 pt-12">
         <View
           style={{
             width: 64,
@@ -88,8 +120,10 @@ export function NotificationList({ onChanged }: { onChanged?: () => void }) {
         </View>
         <Text className="text-base font-bold text-ink mt-4">No notifications</Text>
         <Text className="text-xs text-ink-muted mt-1.5 text-center leading-4">
-          When someone replies to a note you left on a post, it shows up here.
+          Requests, confirmations, check-in reminders, and replies to your notes
+          all show up here.
         </Text>
+        </View>
       </View>
     );
   }
@@ -98,6 +132,7 @@ export function NotificationList({ onChanged }: { onChanged?: () => void }) {
 
   return (
     <ScrollView className="flex-1">
+      <PushOptInCard />
       {/* Header affordance — only meaningful once something's been read. */}
       {hasRead ? (
         <View className="flex-row justify-end px-5 py-2 border-b border-ink-line">
@@ -121,6 +156,39 @@ export function NotificationList({ onChanged }: { onChanged?: () => void }) {
   );
 }
 
+/** Corner badge glyph per kind. The wording lives in `notificationPredicate`
+ *  (services/types.ts) because the browser notification and the OS push have to
+ *  say the same thing; only the icon is this row's business. */
+function badgeFor(kind: Notification["kind"]): keyof typeof Ionicons.glyphMap {
+  switch (kind) {
+    case "order_request":
+    case "friend_request":
+      return "person-add";
+    case "order_accepted":
+      return "checkmark-circle";
+    case "group_full":
+    case "friend_accepted":
+      return "people";
+    case "start_decision":
+      return "alarm";
+    case "checkin_open":
+      return "location";
+    case "nudge":
+      return "notifications";
+    case "rating_received":
+      return "star";
+    case "order_cancelled":
+      return "close-circle";
+    case "post_cancelled":
+      return "ban";
+    case "public_note_reply":
+      return "arrow-undo";
+    case "public_note_posted":
+    default:
+      return "chatbubble-ellipses";
+  }
+}
+
 function NotificationRow({
   n,
   onPress,
@@ -131,17 +199,10 @@ function NotificationRow({
   onDelete: () => void;
 }) {
   const unread = !n.read;
-  const isOrder = n.kind === "order_request";
-  const isReply = n.kind === "public_note_reply";
-  // Row copy per kind: a take-request, a reply to your note, or a fresh
-  // top-level note left on your post.
-  const line = isOrder
-    ? "wants to join your post"
-    : isReply
-      ? "replied to your note"
-      : "left a note on your post";
-  // Corner glyph mirrors the kind: person-add / reply arrow / chat bubble.
-  const badgeIcon = isOrder ? "person-add" : isReply ? "arrow-undo" : "chatbubble-ellipses";
+  // The `<name> ` prefix is rendered separately, so `line` is just the
+  // predicate that follows it.
+  const line = notificationPredicate(n.kind);
+  const badgeIcon = badgeFor(n.kind);
   const swipeRef = useRef<Swipeable>(null);
   const close = () => swipeRef.current?.close();
   return (

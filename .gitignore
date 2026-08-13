@@ -6,6 +6,7 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-mock/
 web-build/
 expo-env.d.ts
 
@@ -43,3 +44,11 @@ yarn-error.*
 
 # Local Netlify folder
 .netlify
+
+# Supabase CLI machine state
+supabase/.temp/
+
+# One-off database exports (may contain user data)
+/users.json
+/posts.json
+/orders.json

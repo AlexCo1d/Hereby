@@ -14,7 +14,7 @@ import { colors } from "../../constants/theme";
 import type { CheckInStatus } from "../../services/types";
 
 /** Per-status CTA copy. Falls back to sensible defaults per status. */
-export type CheckInCardLabels = Partial<Record<CheckInStatus, string>>;
+type CheckInCardLabels = Partial<Record<CheckInStatus, string>>;
 
 export type CheckInCardSpec = {
   /** Stable method id used by the screen ("location" | "manual"). */

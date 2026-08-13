@@ -17,6 +17,9 @@ import { SearchableTagBar } from "../../components/common/SearchableTagBar";
 import { FilterSheet, FilterButton, FacetFilter, emptyFacets, countFacets, facetsToFilter } from "../../components/common/FilterSheet";
 import { FloatingPostButton } from "../../components/common/FloatingPostButton";
 import { LocateButton } from "../../components/common/LocateButton";
+import { RadarButton } from "../../components/common/RadarButton";
+import { RadarSweep } from "../../components/common/RadarSweep";
+import { MeDot } from "../../components/map/MeDot";
 import { OSMMap, MapMarkerSpec } from "../../components/map/OSMMap";
 import { ClusterPanel } from "../../components/post/ClusterPanel";
 import { Ionicons } from "@expo/vector-icons";
@@ -25,7 +28,13 @@ import { api } from "../../services/api";
 import { categoryVisual } from "../../services/categoryVisuals";
 import { UCF_CENTER, INTERESTS } from "../../services/mock/data";
 import type { Post, User } from "../../services/types";
-import { isPostIncoming } from "../../services/types";
+import { isPostIncoming, isPostStarted } from "../../services/types";
+
+// Radar (nearby-match) tuning. "I'm free in the next few hours — match me some
+// open activities near me by my interests" without browsing or posting.
+const RADAR_WINDOW_MS = 3 * 60 * 60 * 1000; // only posts starting within 3h
+const RADAR_TOPK = 12; // threshold-based top-k
+const RADAR_MIN_SCORE = 0.02; // drop non-interest-matched posts (score ~0)
 import { useAuth } from "../../stores/auth";
 import { colors } from "../../constants/theme";
 
@@ -47,6 +56,12 @@ const ALL_TAGS = Array.from(
     "Sports",
   ]),
 );
+
+// Viewport span (degrees) the map snaps to after "locate me". Both renderers
+// derive zoom from spanDeg the same way, so 0.01° lands on web-mercator z16 —
+// roughly a kilometre across, i.e. streets and buildings rather than the whole
+// metro area the radius circle needs.
+const LOCATE_SPAN_DEG = 0.01;
 
 export default function DiscoverScreen() {
   const radiusMiles = useAuth((s) => s.user?.radiusMiles ?? 5);
@@ -75,12 +90,25 @@ export default function DiscoverScreen() {
   // recenters here and drops a "you are here" dot. Purely a viewing aid — it does
   // NOT change the saved area the feed is queried against.
   const [myLocation, setMyLocation] = useState<{ lat: number; lng: number } | null>(null);
+  // Set when the viewer taps "locate me". It overrides the radius-derived span
+  // so the map drops to street/building scale — the radius view is a whole-city
+  // shot, which tells you nothing about where you actually are. Cleared as soon
+  // as something else owns the viewport again (radius/centre change), so the
+  // radius circle can go back to framing itself.
+  const [locateSpanDeg, setLocateSpanDeg] = useState<number | null>(null);
+
+  // Radar mode: a curated top-k of OPEN posts starting within the next 3h,
+  // ranked by interest match — independent of the search chips/facets.
+  const [radarOn, setRadarOn] = useState(false);
+  const [radarPosts, setRadarPosts] = useState<Post[]>([]);
+  const [radarLoading, setRadarLoading] = useState(false);
 
   // Bump whenever radius or center changes so the map programmatically
   // re-zooms to keep the circle at a constant on-screen size. Also bumps when
   // the focused post changes so the map flies to (or away from) it.
   const [mapToken, setMapToken] = useState(0);
   useEffect(() => {
+    setLocateSpanDeg(null);
     setMapToken((n) => n + 1);
   }, [radiusMiles, centerLat, centerLng]);
   useEffect(() => {
@@ -93,7 +121,7 @@ export default function DiscoverScreen() {
   // spanDeg ≈ 0.04 × radius gives ~60% diameter of the viewport for the
   // radius circle — small radii zoom in tight, large radii zoom out. A focused
   // post overrides both the center and span so the map zooms in tight on it.
-  const spanDeg = focusPost ? 0.006 : Math.max(0.005, radiusMiles * 0.04);
+  const spanDeg = focusPost ? 0.006 : (locateSpanDeg ?? Math.max(0.005, radiusMiles * 0.04));
   // Priority: an open post > the viewer's GPS fix > their saved area.
   const mapCenter = focusPost ? focusPost.location : myLocation ?? center;
 
@@ -139,6 +167,58 @@ export default function DiscoverScreen() {
       load();
     }, [load]),
   );
+
+  // Scan the local area for open, soon-to-start, interest-matched posts. Uses a
+  // fresh query WITHOUT the tag/facet filters (the whole point of radar is to
+  // skip manual filtering) but still bounded by the saved area + radius.
+  const runRadar = useCallback(async () => {
+    setRadarLoading(true);
+    try {
+      const list = await api.listPosts({
+        center,
+        radiusMiles,
+        viewerInterestIds,
+        useMatchScore: true,
+      });
+      const now = Date.now();
+      const open = list.filter((p) => {
+        if (isPostStarted(p, now)) return false; // already begun / past
+        if (isPostIncoming(p)) return false; // 1v1 already spoken-for
+        if (p.status && p.status !== "open") return false; // pending/matched/…
+        if ((p.seatsTaken ?? 0) >= (p.seats ?? 1)) return false; // full
+        return new Date(p.startAt).getTime() <= now + RADAR_WINDOW_MS; // starts soon
+      });
+      const ranked = open
+        .filter((p) => (p.matchScore ?? 0) >= RADAR_MIN_SCORE)
+        .sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0))
+        .slice(0, RADAR_TOPK);
+      setRadarPosts(ranked);
+      // Make sure we have each host's profile for the cluster panel.
+      const lookup: Record<string, User> = {};
+      for (const p of ranked) {
+        if (!lookup[p.authorId]) {
+          const u = await api.getUser(p.authorId);
+          if (u) lookup[p.authorId] = u;
+        }
+      }
+      setUsers((prev) => ({ ...prev, ...lookup }));
+    } finally {
+      setRadarLoading(false);
+    }
+  }, [center, radiusMiles, viewerInterestIds]);
+
+  const toggleRadar = useCallback(() => {
+    setSelected(null);
+    setFocusPost(null);
+    setRadarOn((on) => {
+      const next = !on;
+      if (next) runRadar();
+      return next;
+    });
+  }, [runRadar]);
+
+  // Which post set drives the map + cluster panel right now.
+  const activePosts = radarOn ? radarPosts : posts;
 
   // Tag universe for autocomplete: the static seed list + every tag that
   // actually appears on a loaded post, so freshly-typed custom tags surface.
@@ -187,7 +267,10 @@ export default function DiscoverScreen() {
     return [...posts].sort((a, b) => d2(a) - d2(b)).slice(0, markerLimit);
   }, [posts, center, markerLimit]);
 
-  const markers: MapMarkerSpec[] = visiblePosts.map((p) => {
+  // Radar returns a small curated top-k, so it bypasses the progressive
+  // marker window entirely; normal mode uses the distance-limited window.
+  const markerBasis = radarOn ? radarPosts : visiblePosts;
+  const markers: MapMarkerSpec[] = markerBasis.map((p) => {
     // Per-sport colour so the map reads at a glance and clusters can tint by
     // activity when a spot is single-sport.
     const visual = categoryVisual(p);
@@ -229,31 +312,16 @@ export default function DiscoverScreen() {
     };
   });
 
-  // "You are here" dot for the viewer's live GPS fix, drawn on top of the post
-  // pins. A solid blue disc (distinct from the sport-coloured post pins).
+  // "You are here" for the viewer's live GPS fix. `variant: "me"` keeps it out
+  // of clustering and gives it the pulsing treatment on both platforms.
   const allMarkers: MapMarkerSpec[] = myLocation
     ? [
         {
           id: "__me__",
           coordinate: myLocation,
+          variant: "me",
           color: colors.accentBlue,
-          render: () => (
-            <View
-              style={{
-                width: 20,
-                height: 20,
-                borderRadius: 10,
-                backgroundColor: colors.accentBlue,
-                borderWidth: 3,
-                borderColor: "white",
-                shadowColor: "#000",
-                shadowOpacity: 0.35,
-                shadowRadius: 4,
-                shadowOffset: { width: 0, height: 1 },
-                elevation: 5,
-              }}
-            />
-          ),
+          render: () => <MeDot />,
         },
         ...markers,
       ]
@@ -262,9 +330,9 @@ export default function DiscoverScreen() {
   // Posts for the currently-tapped cluster, in marker order.
   const selectedPosts = useMemo(() => {
     if (!selected) return [];
-    const byId = new Map(posts.map((p) => [p.id, p]));
+    const byId = new Map(activePosts.map((p) => [p.id, p]));
     return selected.ids.map((id) => byId.get(id)).filter((p): p is Post => !!p);
-  }, [selected, posts]);
+  }, [selected, activePosts]);
 
   // Floating list geometry — sized RELATIVE to the actual rendered map area
   // (mapSize, from onLayout) so it adapts to any device without a web-vs-phone
@@ -318,6 +386,7 @@ export default function DiscoverScreen() {
           markers={allMarkers}
           radiusMiles={focusPost ? undefined : radiusMiles}
           spanDeg={spanDeg}
+          focused={!!focusPost}
           recenterToken={mapToken}
           onClusterPress={(ids, point) => setSelected({ ids, x: point.x, y: point.y })}
           onMapPress={() => {
@@ -326,8 +395,30 @@ export default function DiscoverScreen() {
           }}
         />
 
-        {/* Status pill (loading / empty) — non-interactive. */}
-        {loading ? (
+        {/* Animated radar sweep while in radar mode — decorative, non-blocking. */}
+        {radarOn ? <RadarSweep /> : null}
+
+        {/* Status pill (loading / empty / radar) — non-interactive. */}
+        {radarOn ? (
+          <View
+            style={{ position: "absolute", top: 12, left: 24, right: 24, alignItems: "center" }}
+            pointerEvents="none"
+          >
+            <View
+              className="flex-row items-center rounded-full px-4 py-2"
+              style={{ backgroundColor: "rgba(255,255,255,0.94)" }}
+            >
+              <Ionicons name="radio" size={13} color={colors.brand} />
+              <Text className="text-xs text-center ml-1.5" style={{ color: colors.ink }}>
+                {radarLoading
+                  ? "Scanning your area…"
+                  : radarPosts.length === 0
+                    ? "No open activities in the next 3 hours match your interests yet."
+                    : `${radarPosts.length} open ${radarPosts.length === 1 ? "match" : "matches"} · starting within 3h`}
+              </Text>
+            </View>
+          </View>
+        ) : loading ? (
           <View style={{ position: "absolute", top: 12, alignSelf: "center" }} pointerEvents="none">
             <View className="bg-surface/90 rounded-full px-4 py-2">
               <ActivityIndicator color={colors.brand} />
@@ -379,16 +470,20 @@ export default function DiscoverScreen() {
           </View>
         ) : null}
 
-        {/* Center the map on the viewer's live GPS position (sits above the +
-            FAB so the two don't overlap). */}
+        {/* Bottom-right FAB stack (top → bottom): locate · radar · post.
+            Radar is the same size as the + button and sits between them. */}
         <LocateButton
-          bottom={88}
+          bottom={156}
+          right={26}
           onLocate={(c) => {
             setSelected(null);
             setFocusPost(null);
+            setLocateSpanDeg(LOCATE_SPAN_DEG);
             setMyLocation(c);
           }}
         />
+
+        <RadarButton active={radarOn} bottom={88} onPress={toggleRadar} />
 
         <FloatingPostButton onPress={() => router.push("/post/new" as any)} />
       </View>

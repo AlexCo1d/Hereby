@@ -1,22 +1,32 @@
-// The "Message" tab (nav bar). Hosts two sub-tabs in a segmented header:
+// The "Message" tab (nav bar). Hosts three sub-tabs in a segmented header:
 //   • Notification — replies to your public notes (NotificationList)
 //   • Chat         — the swipeable conversation inbox (ChatInbox)
+//   • Friends      — people you've actually done something with (FriendList)
 // Each sub-tab label carries an orange unread dot driven by the shared unread
 // store; the nav-bar Message icon uses the same store (see (tabs)/_layout.tsx).
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { View, Text, Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import { ChatInbox } from "../../components/message/ChatInbox";
+import { FriendList } from "../../components/message/FriendList";
 import { NotificationList } from "../../components/message/NotificationList";
 import { useUnread } from "../../stores/unread";
 import { colors } from "../../constants/theme";
 
-type SubTab = "notification" | "chat";
+type SubTab = "notification" | "chat" | "friends";
 
 export default function MessageScreen() {
   const [tab, setTab] = useState<SubTab>("notification");
+
+  // `?tab=friends` lets a friend-request notification land on the sub-tab that
+  // actually has the Accept button, instead of dumping the user on the tab they
+  // just tapped away from.
+  const { tab: wanted } = useLocalSearchParams<{ tab?: string }>();
+  useEffect(() => {
+    if (wanted === "friends" || wanted === "chat" || wanted === "notification") setTab(wanted);
+  }, [wanted]);
 
   // Pull unread counts so each sub-tab label can show its own orange dot.
   const refresh = useUnread((s) => s.refresh);
@@ -48,13 +58,23 @@ export default function MessageScreen() {
           showDot={chatUnread}
           onPress={() => setTab("chat")}
         />
+        {/* No dot: a pending friend request already raises a notification, and
+            two markers for one event reads as two events. */}
+        <SegTab
+          label="Friends"
+          active={tab === "friends"}
+          showDot={false}
+          onPress={() => setTab("friends")}
+        />
       </View>
-      {/* Keep both mounted? No — remount on switch is fine and cheaper here;
+      {/* Keep all mounted? No — remount on switch is fine and cheaper here;
           each list re-fetches on focus/mount and calls refresh() via onChanged. */}
       {tab === "notification" ? (
         <NotificationList onChanged={refresh} />
-      ) : (
+      ) : tab === "chat" ? (
         <ChatInbox onChanged={refresh} />
+      ) : (
+        <FriendList onChanged={refresh} />
       )}
     </SafeAreaView>
   );

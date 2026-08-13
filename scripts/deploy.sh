@@ -34,4 +34,4 @@ node scripts/postexport.js
 echo "==> Deploying to Netlify (hereby-app, prod)..."
 npx netlify-cli deploy --dir=dist --prod
 
-echo "==> Done. Verify: viewport meta + / + a deep link on https://hereby-app.netlify.app"
+echo "==> Done. Verify: viewport meta + / + a deep link on https://herebyhub.com"

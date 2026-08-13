@@ -4,6 +4,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Platform, View } from "react-native";
 import { colors } from "../../constants/theme";
+import { ensureWebNotifyPermission } from "../../services/webNotify";
+import { syncPushSubscription } from "../../services/webPush";
 import { useUnread } from "../../stores/unread";
 
 /** An Ionicon with a small orange unread dot in the top-right corner. */
@@ -56,6 +58,28 @@ export default function TabsLayout() {
     return () => clearInterval(id);
   }, [refresh]);
 
+  // Browsers only honour a notification-permission request that comes out of a
+  // user gesture, and there's no natural "turn on alerts" moment in this app —
+  // so ask on the first tap after sign-in, once. `ensureWebNotifyPermission`
+  // is itself one-shot and a no-op off web, so this can't nag.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const ask = () => {
+      void ensureWebNotifyPermission();
+    };
+    document.addEventListener("pointerdown", ask, { once: true });
+    return () => document.removeEventListener("pointerdown", ask);
+  }, []);
+
+  // Re-register an already-granted push subscription against the signed-in
+  // account. Push endpoints rotate on the browser's schedule, and on a shared
+  // laptop the previous owner's subscription would otherwise keep delivering
+  // their notifications here. Never prompts — it does nothing at all unless the
+  // user has already opted in.
+  useEffect(() => {
+    void syncPushSubscription();
+  }, []);
+
   return (
     <Tabs
       screenOptions={{
@@ -90,9 +114,13 @@ export default function TabsLayout() {
         tabBarLabelStyle: { fontSize: 11, fontWeight: "500", marginTop: 0 },
       }}
     >
+      {/* Events is hidden for the first release — `href: null` drops it from the
+          tab bar but keeps the route mounted, so turning it back on is a
+          one-line change once events are in scope again. */}
       <Tabs.Screen
         name="events"
         options={{
+          href: null,
           title: "Events",
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="time-outline" size={size} color={color} />

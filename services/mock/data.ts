@@ -10,9 +10,10 @@ import type {
   PartyCheckIn,
   Post,
   PublicNote,
+  TipKind,
   User,
 } from "../types";
-import { FEE_POLICY_VERSION } from "../types";
+import { FEE_POLICY_VERSION, karmaPointsFor } from "../types";
 
 export const UCF_CENTER = { lat: 28.6024, lng: -81.2001 };
 
@@ -26,10 +27,20 @@ export const INTERESTS: InterestTag[] = [
   { id: "tennis", label: "Tennis", category: "Sports" },
   { id: "badminton", label: "Badminton", category: "Sports" },
   { id: "basketball", label: "Basketball", category: "Sports" },
-  { id: "skateboard", label: "Skateboard", category: "Sports" },
-  { id: "golf", label: "Golf", category: "Sports" },
-  { id: "pingpong", label: "Ping Pong", category: "Sports" },
+  { id: "pickleball", label: "Pickleball", category: "Sports" },
+  { id: "volleyball", label: "Volleyball", category: "Sports" },
   { id: "soccer", label: "Soccer", category: "Sports" },
+  { id: "pingpong", label: "Ping Pong", category: "Sports" },
+  { id: "golf", label: "Golf", category: "Sports" },
+  { id: "skateboard", label: "Skateboard", category: "Sports" },
+  { id: "swim", label: "Swimming", category: "Sports" },
+  { id: "running", label: "Running", category: "Sports" },
+  { id: "cycling", label: "Cycling", category: "Sports" },
+  { id: "hiking", label: "Hiking", category: "Sports" },
+  { id: "climbing", label: "Rock Climbing", category: "Sports" },
+  { id: "frisbee", label: "Frisbee", category: "Sports" },
+  { id: "martialarts", label: "Martial Arts", category: "Sports" },
+  { id: "dance", label: "Dance", category: "Sports" },
   { id: "yoga", label: "Yoga", category: "Sports" },
   { id: "gym", label: "Gym Pal", category: "Sports" },
 
@@ -37,8 +48,28 @@ export const INTERESTS: InterestTag[] = [
   { id: "guitar", label: "Guitar", category: "Skills & Hobby Sharing" },
   { id: "piano", label: "Piano", category: "Skills & Hobby Sharing" },
   { id: "violin", label: "Violin", category: "Skills & Hobby Sharing" },
+  { id: "singing", label: "Singing", category: "Skills & Hobby Sharing" },
   { id: "painting", label: "Painting", category: "Skills & Hobby Sharing" },
   { id: "pottery", label: "Pottery", category: "Skills & Hobby Sharing" },
+  { id: "photography", label: "Photography", category: "Skills & Hobby Sharing" },
+  { id: "cooking", label: "Cooking", category: "Skills & Hobby Sharing" },
+  { id: "baking", label: "Baking", category: "Skills & Hobby Sharing" },
+  { id: "knitting", label: "Knitting", category: "Skills & Hobby Sharing" },
+  { id: "calligraphy", label: "Calligraphy", category: "Skills & Hobby Sharing" },
+  { id: "coding", label: "Coding", category: "Skills & Hobby Sharing" },
+
+  // Social & Leisure
+  { id: "coffeechat", label: "Coffee Chat", category: "Social & Leisure" },
+  { id: "boardgame", label: "Board Games", category: "Social & Leisure" },
+  { id: "chess", label: "Chess", category: "Social & Leisure" },
+  { id: "gaming", label: "Video Games", category: "Social & Leisure" },
+  { id: "movienight", label: "Movie Night", category: "Social & Leisure" },
+  { id: "karaoke", label: "Karaoke", category: "Social & Leisure" },
+  { id: "trivia", label: "Trivia Night", category: "Social & Leisure" },
+  { id: "foodie", label: "Foodie / Dining", category: "Social & Leisure" },
+  { id: "bookclub", label: "Book Club", category: "Social & Leisure" },
+  { id: "escaperoom", label: "Escape Room", category: "Social & Leisure" },
+  { id: "picnic", label: "Picnic", category: "Social & Leisure" },
 
   // Language
   { id: "es", label: "Spanish", category: "Language Exchange" },
@@ -46,11 +77,18 @@ export const INTERESTS: InterestTag[] = [
   { id: "zh", label: "Chinese", category: "Language Exchange" },
   { id: "fr", label: "French", category: "Language Exchange" },
   { id: "ko", label: "Korean", category: "Language Exchange" },
+  { id: "de", label: "German", category: "Language Exchange" },
+  { id: "it", label: "Italian", category: "Language Exchange" },
   { id: "pt", label: "Portuguese", category: "Language Exchange" },
+  { id: "ar", label: "Arabic", category: "Language Exchange" },
 
   // Academic
   { id: "studybuddy", label: "Study Buddy", category: "Academic & Career" },
   { id: "jobhunt", label: "Job Hunting Pal", category: "Academic & Career" },
+  { id: "resume", label: "Resume Review", category: "Academic & Career" },
+  { id: "interview", label: "Interview Prep", category: "Academic & Career" },
+  { id: "research", label: "Research Partner", category: "Academic & Career" },
+  { id: "startup", label: "Startup / Founder", category: "Academic & Career" },
 ];
 
 export const ME: User = {
@@ -581,6 +619,35 @@ export const POSTS: Post[] = [
 // (The standalone EVENTS array was removed — group events are now Posts
 // with seats ≥ 2 in the POSTS array above. The Events tab pulls them via
 // api.listPosts({ onlyEvents: true }), so there's one source of truth.)
+
+// ---- Karma backfill -------------------------------------------------------
+// Every Partnering post is a Karma post now — the seeds predate the currency
+// and were written as free/split, so rather than touching sixty literals we
+// convert them here. A couple get a thank-you attached so the composer's
+// optional-tip path has something to look like on the map.
+const SEEDED_TIPS: Record<string, TipKind[]> = {
+  p_rwc_gym_lift: ["ice_latte"],
+  p_rwc_climb: ["snack"],
+  p_rwc_lapswim: ["sports_drink"],
+};
+// Real-dollar posts settle person-to-person; a few seeds say how, so the
+// caramel "$7/hr • Venmo" tag renders somewhere.
+const SEEDED_PAYMENT_NOTES: Record<string, string> = {
+  p_jennie_tennis: "Venmo after the session",
+  p_micheal_tennis: "Zelle or cash, whichever's easier",
+};
+(function seedKarma() {
+  for (const p of POSTS) {
+    if (p.kind === "partner") {
+      p.priceMode = "karma";
+      p.tips = SEEDED_TIPS[p.id];
+      p.karmaPoints = karmaPointsFor(p.tips);
+      p.priceCentsPerHour = 0;
+    }
+    const note = SEEDED_PAYMENT_NOTES[p.id];
+    if (note) p.paymentNote = note;
+  }
+})();
 
 // ---- Group rosters (multi-avatar / multi-name display) --------------------
 // Fill `participants` for every multi-person activity/event so Discover + the

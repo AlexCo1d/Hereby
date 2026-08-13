@@ -1,8 +1,14 @@
-// Three-wheel start-time picker (Day / Hour / Minute) — the same scroll-snap
-// wheels the Discover filter uses, reused here so the composer matches. The
-// day wheel spans Today / Tomorrow / MM-DD for a week; hours are bounded to the
-// 6 AM–10 PM activity window (posts may not START in the 10 PM–6 AM gap) and
-// minutes snap to 15-minute steps. Cross-platform via WheelPicker.
+// Start-time pickers built on WheelPicker.
+//   • DateTimeWheels — Day / Hour / Minute, used for a post's earliest start.
+//   • TimeWheels — Hour / Minute only, used for the flexible latest start
+//     (which always sits on the same calendar day as the earliest start).
+//
+// Both are bounded: hours live in the 6 AM–10 PM activity window, minutes snap
+// to 15, and nothing before `minStart` is offered. For DateTimeWheels the floor
+// is EARLIEST_LEAD_MINS from now rounded UP to the next 15-minute mark, so a
+// past (or about-to-be-past) start can never be picked. For TimeWheels the
+// floor is the earliest start itself, so latest > earliest is guaranteed by the
+// wheel rather than by a validation message.
 import { useEffect, useMemo } from "react";
 import { View, Text } from "react-native";
 import { WheelPicker, WHEEL_ITEM_HEIGHT, WHEEL_VISIBLE_ROWS, type WheelItem } from "./WheelPicker";
@@ -12,98 +18,116 @@ const EARLIEST_HOUR = 6; // 6 AM — earliest a post may start
 const LATEST_HOUR = 22; // 10 PM — latest a post may start (cap)
 const MINUTE_STEP = 15;
 const DAY_MS = 86400000;
+/** Lead time before the first selectable slot — you can't post for "right now". */
+const EARLIEST_LEAD_MINS = 10;
+const DAYS_AHEAD = 7;
 
-function startOfToday(): number {
-  const d = new Date();
+function startOfDay(t: number): number {
+  const d = new Date(t);
   d.setHours(0, 0, 0, 0);
   return d.getTime();
 }
 
-// Next 7 days as wheel items (Today / Tomorrow / "07/11" MM/DD).
-const DAY_ITEMS: WheelItem[] = (() => {
-  const base = startOfToday();
-  const out: WheelItem[] = [];
-  for (let off = 0; off < 7; off++) {
-    const d = new Date(base + off * DAY_MS);
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    const label = off === 0 ? "Today" : off === 1 ? "Tomorrow" : `${mm}/${dd}`;
-    out.push({ label, value: off });
+/**
+ * The earliest moment a post may start: now + EARLIEST_LEAD_MINS, rounded up to
+ * the next 15-minute mark, then pushed into the 6 AM–10 PM window (a floor past
+ * 10 PM rolls to 6 AM the next day).
+ */
+export function earliestStart(now: number = Date.now()): Date {
+  const d = new Date(now + EARLIEST_LEAD_MINS * 60_000);
+  d.setSeconds(0, 0);
+  // setMinutes(60) rolls the hour over on its own.
+  d.setMinutes(Math.ceil(d.getMinutes() / MINUTE_STEP) * MINUTE_STEP, 0, 0);
+  if (d.getHours() < EARLIEST_HOUR) {
+    d.setHours(EARLIEST_HOUR, 0, 0, 0);
+  } else if (d.getHours() > LATEST_HOUR || (d.getHours() === LATEST_HOUR && d.getMinutes() > 0)) {
+    d.setTime(startOfDay(d.getTime() + DAY_MS));
+    d.setHours(EARLIEST_HOUR, 0, 0, 0);
   }
-  return out;
-})();
+  return d;
+}
 
 function hourLabel(h: number): string {
   const ap = h < 12 ? "AM" : "PM";
   const hh = h % 12 === 0 ? 12 : h % 12;
   return `${hh} ${ap}`;
 }
-const HOUR_ITEMS: WheelItem[] = (() => {
-  const out: WheelItem[] = [];
-  for (let h = EARLIEST_HOUR; h <= LATEST_HOUR; h++) out.push({ label: hourLabel(h), value: h });
-  return out;
-})();
 
-// 00 / 15 / 30 / 45 — but at the 10 PM cap only :00 is valid (no 10:15 PM start).
-function minuteItems(hour: number): WheelItem[] {
+/** Day wheel: DAYS_AHEAD days starting at the floor's day (Today / Tomorrow / MM/DD). */
+function dayItems(floor: Date): WheelItem[] {
+  const base = startOfDay(floor.getTime());
+  const today = startOfDay(Date.now());
   const out: WheelItem[] = [];
-  const max = hour >= LATEST_HOUR ? 0 : 60 - MINUTE_STEP;
-  for (let m = 0; m <= max; m += MINUTE_STEP) out.push({ label: String(m).padStart(2, "0"), value: m });
+  for (let off = 0; off < DAYS_AHEAD; off++) {
+    const d = new Date(base + off * DAY_MS);
+    const fromToday = Math.round((startOfDay(d.getTime()) - today) / DAY_MS);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const label = fromToday === 0 ? "Today" : fromToday === 1 ? "Tomorrow" : `${mm}/${dd}`;
+    // Value is the absolute start-of-day so callers never have to know which
+    // day index the wheel happens to begin at.
+    out.push({ label, value: startOfDay(d.getTime()) });
+  }
   return out;
 }
 
-function compose(dayOffset: number, hour: number, minute: number): Date {
-  const d = new Date(startOfToday() + dayOffset * DAY_MS);
+/** Hours available on `day`, never earlier than the floor when day === floor's day. */
+function hourItems(day: number, floor: Date): WheelItem[] {
+  const sameDay = day === startOfDay(floor.getTime());
+  // At the floor's own hour there is still a valid slot only if a 15-min mark
+  // remains in it; earliestStart() already guarantees one, so >= is correct.
+  const from = sameDay ? Math.max(EARLIEST_HOUR, floor.getHours()) : EARLIEST_HOUR;
+  const out: WheelItem[] = [];
+  for (let h = from; h <= LATEST_HOUR; h++) out.push({ label: hourLabel(h), value: h });
+  return out;
+}
+
+/** 00/15/30/45, minus anything before the floor; at the 10 PM cap only :00. */
+function minuteItems(day: number, hour: number, floor: Date): WheelItem[] {
+  const atFloorHour = day === startOfDay(floor.getTime()) && hour === floor.getHours();
+  const from = atFloorHour ? floor.getMinutes() : 0;
+  const max = hour >= LATEST_HOUR ? 0 : 60 - MINUTE_STEP;
+  const out: WheelItem[] = [];
+  for (let m = from; m <= max; m += MINUTE_STEP) out.push({ label: String(m).padStart(2, "0"), value: m });
+  return out;
+}
+
+/** Snap an arbitrary Date onto the wheels' grid, never below the floor. */
+function clampToGrid(value: Date, floor: Date): { day: number; hour: number; minute: number } {
+  const t = Math.max(value.getTime(), floor.getTime());
+  const days = dayItems(floor);
+  const wanted = startOfDay(t);
+  const day = days.some((d) => d.value === wanted) ? wanted : days[days.length - 1].value;
+  const hours = hourItems(day, floor);
+  const rawHour = new Date(t).getHours();
+  const hour = hours.some((h) => h.value === rawHour)
+    ? rawHour
+    : rawHour < hours[0].value
+      ? hours[0].value
+      : hours[hours.length - 1].value;
+  const mins = minuteItems(day, hour, floor);
+  const rawMinute = Math.round(new Date(t).getMinutes() / MINUTE_STEP) * MINUTE_STEP;
+  const minute = mins.some((m) => m.value === rawMinute)
+    ? rawMinute
+    : rawMinute < mins[0].value
+      ? mins[0].value
+      : mins[mins.length - 1].value;
+  return { day, hour, minute };
+}
+
+function compose(day: number, hour: number, minute: number): Date {
+  const d = new Date(day);
   d.setHours(hour, minute, 0, 0);
   return d;
 }
 
-type Props = { value: Date; onChange: (d: Date) => void };
-
-/** Controlled by `value`. Any wheel scroll composes a new Date and reports it up. */
-export function DateTimeWheels({ value, onChange }: Props) {
-  // Derive wheel positions from `value`, clamped/snapped into the allowed domain.
-  const dayOffset = useMemo(() => {
-    const d0 = new Date(value);
-    d0.setHours(0, 0, 0, 0);
-    const off = Math.round((d0.getTime() - startOfToday()) / DAY_MS);
-    return Math.max(0, Math.min(DAY_ITEMS.length - 1, off));
-  }, [value]);
-  const hour = Math.max(EARLIEST_HOUR, Math.min(LATEST_HOUR, value.getHours()));
-  const minuteOptions = minuteItems(hour);
-  const snapped = Math.min(60 - MINUTE_STEP, Math.round(value.getMinutes() / MINUTE_STEP) * MINUTE_STEP);
-  const minute = minuteOptions.some((m) => m.value === snapped)
-    ? snapped
-    : minuteOptions[minuteOptions.length - 1].value;
-
-  // On mount, if `value` fell outside the grid/window, normalise it once so the
-  // form state matches what the wheels show.
-  useEffect(() => {
-    const composed = compose(dayOffset, hour, minute);
-    if (composed.getTime() !== value.getTime()) onChange(composed);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const dayIdx = Math.max(0, DAY_ITEMS.findIndex((d) => d.value === dayOffset));
-  const hourIdx = Math.max(0, HOUR_ITEMS.findIndex((h) => h.value === hour));
-  const minuteIdx = Math.max(0, minuteOptions.findIndex((m) => m.value === minute));
-
-  const setDay = (i: number) => onChange(compose(DAY_ITEMS[i].value, hour, minute));
-  const setHour = (i: number) => {
-    const h = HOUR_ITEMS[i].value;
-    const opts = minuteItems(h);
-    const m = opts.some((x) => x.value === minute) ? minute : opts[opts.length - 1].value;
-    onChange(compose(dayOffset, h, m));
-  };
-  const setMinute = (i: number) => onChange(compose(dayOffset, hour, minuteOptions[i].value));
-
+function WheelFrame({ headers, children }: { headers: string[]; children: React.ReactNode }) {
   const wheelHeight = WHEEL_ITEM_HEIGHT * WHEEL_VISIBLE_ROWS;
   const bandTop = Math.floor(WHEEL_VISIBLE_ROWS / 2) * WHEEL_ITEM_HEIGHT;
-
   return (
     <View>
       <View style={{ flexDirection: "row", justifyContent: "space-around", marginBottom: 4 }}>
-        {["Day", "Hour", "Min"].map((t) => (
+        {headers.map((t) => (
           <Text
             key={t}
             style={{ fontSize: 12, fontWeight: "700", color: colors.inkMuted, letterSpacing: 0.3 }}
@@ -113,7 +137,7 @@ export function DateTimeWheels({ value, onChange }: Props) {
         ))}
       </View>
       <View style={{ height: wheelHeight }}>
-        {/* Centre highlight band, shared by all three wheels. */}
+        {/* Centre highlight band, shared by all wheels. */}
         <View
           pointerEvents="none"
           style={{
@@ -129,12 +153,143 @@ export function DateTimeWheels({ value, onChange }: Props) {
             borderRadius: 8,
           }}
         />
-        <View style={{ flexDirection: "row", justifyContent: "space-around" }}>
-          <WheelPicker items={DAY_ITEMS} selectedIndex={dayIdx} onChange={setDay} width={110} />
-          <WheelPicker items={HOUR_ITEMS} selectedIndex={hourIdx} onChange={setHour} width={90} />
-          <WheelPicker items={minuteOptions} selectedIndex={minuteIdx} onChange={setMinute} width={90} />
-        </View>
+        <View style={{ flexDirection: "row", justifyContent: "space-around" }}>{children}</View>
       </View>
     </View>
   );
+}
+
+/**
+ * Day / Hour / Minute. Controlled by `value`; every scroll composes a new Date.
+ * `floor` defaults to earliestStart() and is re-derived per render so a form
+ * left open past its own floor still can't submit a stale time.
+ */
+export function DateTimeWheels({
+  value,
+  onChange,
+  floor,
+}: {
+  value: Date;
+  onChange: (d: Date) => void;
+  floor?: Date;
+}) {
+  const min = useMemo(() => floor ?? earliestStart(), [floor]);
+  const days = useMemo(() => dayItems(min), [min]);
+  const { day, hour, minute } = clampToGrid(value, min);
+  const hours = hourItems(day, min);
+  const minutes = minuteItems(day, hour, min);
+
+  // If `value` sat outside the grid (stale draft, crossed the floor), normalise
+  // the form state once so it matches what the wheels show.
+  useEffect(() => {
+    const composed = compose(day, hour, minute);
+    if (composed.getTime() !== value.getTime()) onChange(composed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, minute]);
+
+  const setDay = (i: number) => {
+    const d = days[i].value;
+    const { hour: h, minute: m } = clampToGrid(compose(d, hour, minute), min);
+    onChange(compose(d, h, m));
+  };
+  const setHour = (i: number) => {
+    const h = hours[i].value;
+    const opts = minuteItems(day, h, min);
+    const m = opts.some((x) => x.value === minute) ? minute : opts[0].value;
+    onChange(compose(day, h, m));
+  };
+  const setMinute = (i: number) => onChange(compose(day, hour, minutes[i].value));
+
+  return (
+    <WheelFrame headers={["Day", "Hour", "Min"]}>
+      <WheelPicker
+        items={days}
+        selectedIndex={Math.max(0, days.findIndex((d) => d.value === day))}
+        onChange={setDay}
+        width={110}
+      />
+      <WheelPicker
+        items={hours}
+        selectedIndex={Math.max(0, hours.findIndex((h) => h.value === hour))}
+        onChange={setHour}
+        width={90}
+      />
+      <WheelPicker
+        items={minutes}
+        selectedIndex={Math.max(0, minutes.findIndex((m) => m.value === minute))}
+        onChange={setMinute}
+        width={90}
+      />
+    </WheelFrame>
+  );
+}
+
+/**
+ * Hour / Minute only, pinned to `after`'s calendar day and to slots strictly
+ * later than `after`. Used for the flexible latest-start window.
+ */
+export function TimeWheels({
+  value,
+  onChange,
+  after,
+}: {
+  value: Date;
+  onChange: (d: Date) => void;
+  after: Date;
+}) {
+  // One step past `after` is the first legal latest-start — equal times would
+  // mean "no flexibility at all", which is what leaving the box unchecked says.
+  const min = useMemo(() => new Date(after.getTime() + MINUTE_STEP * 60_000), [after]);
+  const day = startOfDay(after.getTime());
+  const hours = hourItems(day, min);
+  const hour = hours.some((h) => h.value === value.getHours())
+    ? value.getHours()
+    : value.getHours() < hours[0].value
+      ? hours[0].value
+      : hours[hours.length - 1].value;
+  const minutes = minuteItems(day, hour, min);
+  const snapped = Math.round(value.getMinutes() / MINUTE_STEP) * MINUTE_STEP;
+  const minute = minutes.some((m) => m.value === snapped)
+    ? snapped
+    : snapped < minutes[0].value
+      ? minutes[0].value
+      : minutes[minutes.length - 1].value;
+
+  useEffect(() => {
+    const composed = compose(day, hour, minute);
+    if (composed.getTime() !== value.getTime()) onChange(composed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, minute]);
+
+  const setHour = (i: number) => {
+    const h = hours[i].value;
+    const opts = minuteItems(day, h, min);
+    const m = opts.some((x) => x.value === minute) ? minute : opts[0].value;
+    onChange(compose(day, h, m));
+  };
+
+  return (
+    <WheelFrame headers={["Hour", "Min"]}>
+      <WheelPicker
+        items={hours}
+        selectedIndex={Math.max(0, hours.findIndex((h) => h.value === hour))}
+        onChange={setHour}
+        width={110}
+      />
+      <WheelPicker
+        items={minutes}
+        selectedIndex={Math.max(0, minutes.findIndex((m) => m.value === minute))}
+        onChange={(i) => onChange(compose(day, hour, minutes[i].value))}
+        width={110}
+      />
+    </WheelFrame>
+  );
+}
+
+/** True when `after` leaves a later 15-min slot on its own day (10 PM cap). */
+export function hasFlexRoom(after: Date): boolean {
+  const min = new Date(after.getTime() + MINUTE_STEP * 60_000);
+  if (startOfDay(min.getTime()) !== startOfDay(after.getTime())) return false;
+  // 10 PM is the cap and only :00 is valid there, so 22:15 leaves no room.
+  return min.getHours() < LATEST_HOUR || (min.getHours() === LATEST_HOUR && min.getMinutes() === 0);
 }

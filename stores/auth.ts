@@ -74,7 +74,7 @@ function buildMockAuthUser(email: string): AuthUser {
   };
 }
 
-export type AuthMode = "verified" | "browse_only";
+type AuthMode = "verified" | "browse_only";
 
 export type AuthUser = {
   id: string;

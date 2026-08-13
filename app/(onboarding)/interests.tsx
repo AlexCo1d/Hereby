@@ -5,6 +5,7 @@ import { router, useLocalSearchParams } from "expo-router";
 
 import { Button } from "../../components/common/Button";
 import { InterestPicker } from "../../components/common/InterestPicker";
+import { takePendingDeepLink } from "../../services/deepLink";
 import { useAuth } from "../../stores/auth";
 
 export default function InterestsScreen() {
@@ -30,8 +31,23 @@ export default function InterestsScreen() {
   };
 
   const finish = (interestIds: string[]) => {
+    // On web there's one more step — installing to the Home Screen, which is
+    // what makes notifications possible at all on iOS. It has to own the
+    // finishOnboarding call, because flipping that flag unmounts this route
+    // group and would take the install screen down with it.
+    if (Platform.OS === "web") {
+      router.push({
+        pathname: "/install",
+        params: { interests: interestIds.join(","), radius: String(Number(radius) || 5) },
+      } as any);
+      return;
+    }
     finishOnboarding({ interestIds, radiusMiles: Number(radius) || 5 });
-    router.replace("/(tabs)/discover" as any);
+    // Someone who signed up because a friend shared an activity link lands back
+    // on that activity, now able to join it. verify.tsx deliberately left the
+    // link for us rather than consuming it before onboarding.
+    const pending = takePendingDeepLink();
+    router.replace((pending ?? "/(tabs)/discover") as any);
   };
 
   return (

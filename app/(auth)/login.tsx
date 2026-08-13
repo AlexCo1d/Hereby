@@ -5,13 +5,20 @@ import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Button } from "../../components/common/Button";
+import { takePendingDeepLink } from "../../services/deepLink";
 import { useAuth, isEduEmail } from "../../stores/auth";
 import { colors } from "../../constants/theme";
+
+// Read the flag straight off `process.env` rather than through the store.
+// Metro inlines EXPO_PUBLIC_* literally, so in a release build this becomes
+// `false` and the minifier deletes the whole dev branch — going through
+// `useAuth(s => s.devLoginEnabled)` kept the JSX (and the string "Dev: log in
+// without code") in the shipped bundle even when the flag was off.
+const DEV_LOGIN = process.env.EXPO_PUBLIC_DEV_LOGIN === "true";
 
 export default function LoginScreen() {
   const login = useAuth((s) => s.login);
   const devLogin = useAuth((s) => s.devLogin);
-  const devLoginEnabled = useAuth((s) => s.devLoginEnabled);
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +53,13 @@ export default function LoginScreen() {
     try {
       await devLogin(trimmed);
       const onboarded = useAuth.getState().hasFinishedOnboarding;
-      router.replace(onboarded ? "/(tabs)/discover" : ("/(onboarding)/profile" as any));
+      // Same deep-link handling as the real OTP path, so shared links can be
+      // exercised in dev without going through email.
+      if (onboarded) {
+        router.replace((takePendingDeepLink() ?? "/(tabs)/discover") as any);
+      } else {
+        router.replace("/(onboarding)/profile" as any);
+      }
     } catch (e: any) {
       setError(e?.message ?? "Dev login failed");
     } finally {
@@ -124,7 +137,7 @@ export default function LoginScreen() {
             <Button label="Continue" onPress={onSubmit} loading={loading} />
           </View>
 
-          {devLoginEnabled ? (
+          {DEV_LOGIN ? (
             <Pressable onPress={onDevLogin} className="mt-4 flex-row items-center justify-center">
               <Ionicons name="flash" size={14} color={colors.brand} />
               <Text className="text-xs font-semibold ml-1" style={{ color: colors.brand }}>

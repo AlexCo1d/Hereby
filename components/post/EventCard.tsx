@@ -11,7 +11,7 @@ import { KindCorner } from "./KindCorner";
 import { colors } from "../../constants/theme";
 import { categoryVisual } from "../../services/categoryVisuals";
 import type { Post, User } from "../../services/types";
-import { moneyBadge } from "../../services/types";
+import { MoneyTag } from "./MoneyTag";
 
 type Props = {
   post: Post;
@@ -166,20 +166,9 @@ export function EventCard({ post, host, onPress, joined }: Props) {
           <View className="flex-row items-center mt-2.5">
             <Avatar uri={host.avatarUrl} size={22} />
             <Text className="text-xs text-ink ml-2 font-semibold">{host.name}</Text>
-            {(() => {
-              const money = moneyBadge(post);
-              return (
-                <View
-                  className="flex-row items-center ml-auto rounded-full px-2 py-0.5"
-                  style={{ backgroundColor: money.color + "1F" }}
-                >
-                  <Ionicons name={money.icon as any} size={12} color={money.color} />
-                  <Text className="text-xs font-bold ml-1" style={{ color: money.color }}>
-                    {money.label}
-                  </Text>
-                </View>
-              );
-            })()}
+            <View className="ml-auto">
+              <MoneyTag post={post} />
+            </View>
           </View>
         ) : null}
       </View>

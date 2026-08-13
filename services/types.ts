@@ -1,5 +1,5 @@
-// Shared domain types for Hereby. These describe the API contract that both
-// the mock data source and the future Supabase data source must implement.
+// Shared domain types for Hereby. These are the wire formats implemented by
+// both the in-memory development backend and the Supabase production backend.
 //
 // Backend handoff notes:
 //   • Every type here is the wire format the frontend expects. Anything
@@ -15,8 +15,6 @@
 //     `CheckIn.self`, `Order.noShowSide`, `lastNudgeFrom`) are computed by
 //     the backend per request, based on `auth.uid()`. Clients must not
 //     cache these across users.
-//
-// See API_CONTRACT.md for the full per-endpoint spec.
 
 /** Pinned policy version for the fee-attribution scaffolding (spec 0.4).
  *  When fees turn on in Phase 2 the server bumps this and orders placed
@@ -27,13 +25,14 @@ export const FEE_POLICY_VERSION = "0.mvp";
 /** Window the no-show'd party has to file an appeal before the no_show
  *  classification (and any future fee) becomes final. Counts from
  *  `endAt + 30min` (i.e. from when the order finalized). Spec 0.6. */
-export const DISPUTE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DISPUTE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type LatLng = { lat: number; lng: number };
 
 export type InterestCategory =
   | "Sports"
   | "Skills & Hobby Sharing"
+  | "Social & Leisure"
   | "Language Exchange"
   | "Academic & Career";
 
@@ -54,6 +53,10 @@ export type User = {
   /** Avg rating 0-5 across completed jobs */
   rating: number;
   ratingCount: number;
+  /** Avg of the stars this user HANDS OUT. Public on purpose: it's what
+   *  surfaces someone who rates everyone 1 star. Absent on older payloads. */
+  ratingGiven?: number;
+  ratingGivenCount?: number;
   bio?: string;
   /** Whether the user verified with a .edu email (spec 0.5). Email itself
    *  is NEVER part of the public User shape — see AuthUser in stores/auth.ts
@@ -70,10 +73,21 @@ export type User = {
 //               timeout, or advances to `matched` on accept.
 //   matched   — the author accepted; the seat(s) are committed.
 //   completed — the activity happened.
-//   cancelled — closed. Either the author cancelled, or the post was abandoned
-//               (two pending requests timed out with no author response) — a
-//               "no-response" post. Hidden from Discover/Events.
-export type PostStatus = "open" | "pending" | "matched" | "completed" | "cancelled";
+//   cancelled — closed by a deliberate act. Either the author cancelled, or the
+//               post was abandoned (two pending requests timed out with no
+//               author response) — a "no-response" post. Hidden from
+//               Discover/Events.
+//   expired   — the agreed end time passed and the post NEVER produced an order
+//               (nobody joined). Distinct from `cancelled` so History can tell
+//               "I cancelled it" apart from "nobody showed interest". Hidden
+//               from Discover/Events (already past its start time anyway).
+type PostStatus =
+  | "open"
+  | "pending"
+  | "matched"
+  | "completed"
+  | "cancelled"
+  | "expired";
 
 /**
  * Who's initiating the activity and how money flows (spec 0.1, dual-role
@@ -99,13 +113,86 @@ export type PostKind = "offer" | "seek" | "partner";
  * The author's structured money expectation, chosen upfront in the composer
  * instead of buried in free-text. Shown as an at-a-glance badge on the map
  * cards so a viewer instantly knows the cost shape:
+ *   • karma  — the neighbourly default. No dollars at all: the author spends
+ *              Karma Points from their balance and whoever helps earns them,
+ *              optionally sweetened with a real-world thank-you (`tips`).
+ *              This is what a "partner" post is.
  *   • paid   — a set hourly rate (`priceCentsPerHour`). "$20/hr".
  *   • budget — the author is willing to pay up to a total (`budgetCents`).
  *              Used by "seek" posts. "Up to $50".
- *   • free   — free / mutual exchange. No money changes hands.
- *   • split  — costs are shared AA-style (court fee, gas, groceries).
+ *   • free   — free / mutual exchange. No money changes hands. Legacy: the
+ *              composer now writes `karma` here instead, but rows predating
+ *              Karma still render.
+ *   • split  — costs are shared AA-style (court fee, gas, groceries). Legacy,
+ *              same as above.
+ *
+ * The composer no longer asks for this directly — it follows from the post
+ * kind (partner → karma, offer → paid, seek → budget), because "am I offering,
+ * asking, or teaming up" and "does money change hands" turned out to be the
+ * same question asked twice.
  */
-export type PriceMode = "paid" | "budget" | "free" | "split";
+export type PriceMode = "karma" | "paid" | "budget" | "free" | "split";
+
+/**
+ * A small real-world thank-you attached to a Karma post, on top of the base
+ * point. Deliberately a fixed menu of everyday campus things rather than a
+ * free-text field: it keeps the ask legible at a glance on a card, and stops
+ * "optional tip" from sliding into an unregulated payments feature.
+ *
+ * `extra_points` is the odd one out — it isn't a thing you hand over, it's the
+ * author offering more of their own Karma balance (see `TIP_OPTIONS.bonusPoints`).
+ */
+export type TipKind = "ice_latte" | "sports_drink" | "snack" | "extra_points";
+
+export type TipOption = {
+  value: TipKind;
+  /** Rendered as-is. Emoji rather than an Ionicon so the card reads the same
+   *  way the composer's picker does, on every platform. */
+  emoji: string;
+  label: string;
+  /** Extra Karma Points the author pledges on top of the base one. */
+  bonusPoints: number;
+};
+
+export const TIP_OPTIONS: TipOption[] = [
+  { value: "ice_latte", emoji: "☕", label: "Ice latte", bonusPoints: 0 },
+  { value: "sports_drink", emoji: "🥤", label: "Sports drink", bonusPoints: 0 },
+  { value: "snack", emoji: "🍪", label: "Snack", bonusPoints: 0 },
+  { value: "extra_points", emoji: "🚀", label: "Extra points", bonusPoints: 2 },
+];
+
+/** What an ordinary post costs its author, and what the helper earns. */
+export const BASE_KARMA_POINTS = 1;
+
+/** The coin glyph, in one place so the composer, the cards and the profile
+ *  balance can't drift apart. */
+export const KARMA_COIN = "🪙";
+
+/** Accent for anything Karma-flavoured (gold). */
+export const KARMA_COLOR = "#C8912B";
+
+/** Accent for a real-dollar post — the "caramel" paid tag. Warm on purpose:
+ *  a paid card should read as a neighbour asking for a fair rate, not as a
+ *  marketplace listing. */
+export const PAID_TAG_COLOR = "#A9713C";
+
+export function tipMeta(kind: TipKind): TipOption | undefined {
+  return TIP_OPTIONS.find((t) => t.value === kind);
+}
+
+/** Total Karma a post commits its author to: the locked base plus whatever the
+ *  chosen tips add. Tips that are physical things add nothing. */
+export function karmaPointsFor(tips: TipKind[] | undefined): number {
+  return (tips ?? []).reduce(
+    (sum, t) => sum + (tipMeta(t)?.bonusPoints ?? 0),
+    BASE_KARMA_POINTS,
+  );
+}
+
+/** "1 Pt", "3 Pts" — the number half of the karma badge. */
+export function karmaPointsLabel(points: number): string {
+  return `${points} ${points === 1 ? "Pt" : "Pts"}`;
+}
 
 /**
  * Structural format of a post — INDEPENDENT of headcount. The previous design
@@ -176,6 +263,18 @@ export type Post = {
   /** Total budget in integer cents for a `budget` money mode ("willing to pay
    *  up to $X"). Only meaningful when priceMode === "budget". */
   budgetCents?: number;
+  /** Karma Points this post is worth: debited from the author when it goes
+   *  live, credited to whoever shows up and completes it. Only meaningful when
+   *  priceMode === "karma"; `karmaPointsFor(tips)` is the authority on the
+   *  number at compose time. */
+  karmaPoints?: number;
+  /** Optional real-world thank-yous pledged alongside the points. */
+  tips?: TipKind[];
+  /** How the author expects to settle a PAID post, in their own words —
+   *  "Venmo when we're done", "Zelle". Free text because we deliberately don't
+   *  touch the money: Hereby never holds funds and charges nothing, so this is
+   *  a note between neighbours, not a payment instruction we act on. */
+  paymentNote?: string;
   /** Cancellation fee in integer cents. 0 in MVP (see FEE_POLICY_VERSION). */
   cancellationFeeCents?: number;
   /** Skill-level requirement for joining (1..4, keyed to the activity). When
@@ -187,12 +286,21 @@ export type Post = {
   /** How many people total can join. 1 = solo / 1v1 service; >1 = group event
    *  (shows in the Events tab as well as on the Discover map). */
   seats: number;
+  /** Minimum headcount for a GROUP activity to go ahead. Drives the 3h-before
+   *  "you're good to go / confirm or cancel" decision email to the author.
+   *  Ignored for 1-on-1 posts (a lone accepted taker already means go). */
+  minToStart?: number;
   /** Number of active (non-cancelled) orders placed against this post.
    *  Computed server-side; mock derives it from the ORDERS array at fetch
    *  time. When seatsTaken >= seats the post is "Full" and the I'll-take-
    *  that CTA is disabled. */
   seatsTaken?: number;
-  startAt: string; // ISO
+  startAt: string; // ISO — the EARLIEST the activity may start
+  /** Flexible start window: the LATEST the activity may start, always on the
+   *  same calendar day as `startAt` and strictly after it. Undefined = fixed
+   *  start. When set, `endAt` is `latestStartAt + duration`, so the post's
+   *  interval covers the whole window the author is available for. */
+  latestStartAt?: string; // ISO
   endAt: string; // ISO
   location: LatLng;
   locationName?: string;
@@ -272,10 +380,16 @@ export type OrderStatus =
 // ---- Lifecycle timing (spec 0.6) ----
 /** The check-in cascade unlocks this long BEFORE startAt. Before that the
  *  order screen shows a countdown instead of tappable channels. */
-export const CHECK_IN_LEAD_MS = 15 * 60 * 1000;
+const CHECK_IN_LEAD_MS = 30 * 60 * 1000;
 /** A party is called a no-show this long AFTER startAt if they still haven't
  *  checked in. */
 export const NO_SHOW_AFTER_START_MS = 15 * 60 * 1000;
+/** How close to the venue a GPS fix must be to count as "you're here".
+ *  Generous on purpose: consumer GPS drifts tens of metres indoors and a
+ *  "venue" is often a whole field or building. Enforced SERVER-side — the
+ *  client only forwards its raw coordinates, so a patched client can't claim
+ *  it arrived. Mirrored in migration 0023; change both together. */
+export const CHECK_IN_RADIUS_METERS = 150;
 
 /** How long the post author has to accept or decline a pending take-request
  *  before it auto-rejects (default reject) and the post re-opens. NOTE: the
@@ -290,14 +404,14 @@ export const MAX_PENDING_ROUNDS = 2;
 export const RATING_NO_RESPONSE_PENALTY = 0.001;
 
 /** Unfinished orders — surface under the "My Post" tab. */
-export const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
+const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
   "pending",
   "upcoming",
   "checking_in",
   "in_progress",
 ];
 /** Finished orders — surface under the "History" tab. */
-export const TERMINAL_ORDER_STATUSES: OrderStatus[] = [
+const TERMINAL_ORDER_STATUSES: OrderStatus[] = [
   "completed",
   "no_show",
   "cancelled",
@@ -308,11 +422,23 @@ export function isOrderActive(s: OrderStatus): boolean {
 export function isOrderTerminal(s: OrderStatus): boolean {
   return TERMINAL_ORDER_STATUSES.includes(s);
 }
-/** Only completed orders are rateable, and only until they're reviewed.
- *  no-show / cancelled orders are never rateable. Drives the History
- *  "unrated" count + marker. */
-export function isRateable(o: Pick<Order, "status" | "reviewed">): boolean {
-  return o.status === "completed" && !o.reviewed;
+/** Only completed orders are rateable, and only until THIS VIEWER has rated
+ *  everyone they owe. no-show / cancelled orders are never rateable, and
+ *  neither is an order where nobody else showed up — `rateableCount` is 0
+ *  there, and "Unrated" would be nagging the user about an impossible task.
+ *  Drives the History "unrated" count + marker.
+ *
+ *  `reviewed` is per-viewer as of migration 0027, so both parties keep their
+ *  own answer and one person rating no longer hides the other's button. */
+export function isRateable(o: Pick<Order, "status" | "reviewed" | "rateableCount">): boolean {
+  if (o.status !== "completed" || o.reviewed) return false;
+  return o.rateableCount === undefined || o.rateableCount > 0;
+}
+
+/** The other half of the pair: this viewer is done rating this order. Kept
+ *  separate from `!isRateable` because a zero-roster order is neither. */
+export function isRated(o: Pick<Order, "status" | "reviewed">): boolean {
+  return o.status === "completed" && !!o.reviewed;
 }
 
 /** A post whose start time has already passed — it's in progress or over, so
@@ -323,6 +449,22 @@ export function isPostStarted(
   now: number = Date.now(),
 ): boolean {
   return now >= new Date(p.startAt).getTime();
+}
+
+/** How long the activity itself runs, in minutes. For a flexible post `endAt`
+ *  is measured from the LATEST start, so the duration is the tail of the
+ *  interval — not its full length. */
+export function postDurationMins(p: Pick<Post, "startAt" | "latestStartAt" | "endAt">): number {
+  const from = new Date(p.latestStartAt ?? p.startAt).getTime();
+  return Math.max(15, Math.round((new Date(p.endAt).getTime() - from) / 60_000));
+}
+
+/** "1h 30m" / "45 min" — the shared way a duration is written in the UI. */
+export function formatDuration(mins: number): string {
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
 }
 
 /** A 1-on-1 post that's already spoken-for (a booking is agreed or awaiting the
@@ -360,7 +502,7 @@ export function effectiveOrderStatus(o: Order, now: number = Date.now()): OrderS
   return "cancelled";
 }
 /** Absolute time (ms) the check-in window opens for an order. */
-export function checkInOpensAt(o: Pick<Order, "startAt">): number {
+function checkInOpensAt(o: Pick<Order, "startAt">): number {
   return new Date(o.startAt).getTime() - CHECK_IN_LEAD_MS;
 }
 /** True once the check-in window is open (15 min before start, onward). */
@@ -405,7 +547,7 @@ export type RosterEntry = { user: User; checkIn: PartyCheckIn };
  * roster supports arbitrary group sizes. In the real backend the API serves a
  * per-viewer view.
  */
-export type CheckIn = {
+type CheckIn = {
   self: PartyCheckIn;
   counterpart: PartyCheckIn;
   /** Group activities only — empty/undefined for 1-on-1. */
@@ -437,7 +579,7 @@ export type CancelReason =
  * between client and server (server clock is authoritative on the actual
  * accept/reject decision).
  */
-export type DisputeResolution =
+type DisputeResolution =
   /** Moderator agreed with the appellant — order reclassified to completed. */
   | "reversed_to_completed"
   /** Moderator confirmed the no-show; classification stands. */
@@ -474,7 +616,20 @@ export type Order = {
    *  "My Post" / "My Job" tab split on the My screen. Computed server-side
    *  per request — do not infer from `counterpart` alone. */
   isMyPost: boolean;
+  /** Viewer-relative: has THIS viewer rated everyone they owe a rating to?
+   *  Not a shared flag — the other party carries their own answer. Only
+   *  meaningful together with `rateableCount`: an order where nobody checked
+   *  in owes nothing, and must read as neither "Unrated" nor "Rated". */
   reviewed?: boolean;
+  /** How many people this viewer can rate on this order (everyone present
+   *  minus themselves). Zero = nothing to rate, hide both badges. */
+  rateableCount?: number;
+  /** How many of those this viewer has already rated. */
+  myRatedCount?: number;
+  /** WHICH of them this viewer has already rated. The group rating flow walks
+   *  one person at a time and can be closed halfway; without this it would
+   *  restart at person 1 and re-submit a rating that already exists. */
+  myRatedUserIds?: string[];
 
   /** Per-party check-in cascade (spec 0.6). Viewer-relative — `self` always
    *  refers to the user reading the order. */
@@ -572,31 +727,6 @@ export function isPartyPresent(p: PartyCheckIn): boolean {
   return p.status === "confirmed";
 }
 
-/** Fresh not-checked-in party. */
-export const pendingParty = (): PartyCheckIn => ({ status: "pending" });
-/** A confirmed party (default via location). */
-export const confirmedParty = (method: CheckInMethod = "location"): PartyCheckIn => ({
-  status: "confirmed",
-  method,
-});
-
-/** One row of the viewer-relative check-in roster. */
-export type RosterMember = { user: User; checkIn: PartyCheckIn; isSelf: boolean };
-
-/** Flatten an order's check-in into a single roster: self, counterpart, then
- *  any extra group participants. `selfUser` is supplied by the caller (the
- *  order only embeds the counterpart). */
-export function checkInRoster(
-  o: Pick<Order, "checkIn" | "counterpart">,
-  selfUser: User,
-): RosterMember[] {
-  return [
-    { user: selfUser, checkIn: o.checkIn.self, isSelf: true },
-    { user: o.counterpart, checkIn: o.checkIn.counterpart, isSelf: false },
-    ...(o.checkIn.others ?? []).map((e) => ({ user: e.user, checkIn: e.checkIn, isSelf: false })),
-  ];
-}
-
 /** Total number of parties expected to check in (self + counterpart + others). */
 export function rosterSize(o: Pick<Order, "checkIn">): number {
   return 2 + (o.checkIn.others?.length ?? 0);
@@ -687,11 +817,34 @@ export type Rating = {
   createdAt: string;
 };
 
+/** Which end of a rating a list is showing. `given` is self-only — the server
+ *  refuses it for anyone but the owner, so this is not a UI-only rule. */
+export type RatingDirection = "received" | "given";
+
+/** One row in the list behind a profile's rating tile. Carries the person at
+ *  the OTHER end (who rated you / who you rated) plus the activity it came
+ *  from, so the list reads without a second fetch. */
+export type RatingEntry = {
+  id: string;
+  stars: number;
+  comment?: string;
+  createdAt: string;
+  orderId: string;
+  postId?: string;
+  /** Falls back to the order's title snapshot when the post is gone. */
+  postTitle?: string;
+  user: User;
+};
+
 export type ChatThread = {
   id: string;
   counterpart: User;
   lastMessage: string;
-  lastMessageAt: string;
+  /** ISO time of the most recent message. Undefined when nothing has been said
+   *  yet — do NOT substitute the activity's start time here: that's in the
+   *  future, which rendered a negative age ("-3605m") in the inbox and sorted
+   *  empty threads above real conversations. */
+  lastMessageAt?: string;
   unread: number;
   /** Orders that unlock this thread (spec 0.9 — must place / accept an
    *  order first → chat unlocks). When the array is empty, the thread is
@@ -707,6 +860,46 @@ export type ChatThread = {
   /** All other participants in a group chat (host + joiners, minus the
    *  viewer). Used for the stacked avatars and sender-name lookup. */
   members?: User[];
+  /** 1-on-1 only: the counterpart is a confirmed friend. Purely a marker —
+   *  the thread itself behaves identically. */
+  isFriend?: boolean;
+};
+
+// ---- Friends ----
+/**
+ * Where the viewer stands with one other person.
+ *   self      — that's you
+ *   friends   — settled, both ways
+ *   outgoing  — you asked; waiting on them
+ *   incoming  — they asked; your move
+ *   eligible  — you completed an activity together and both checked in
+ *   locked    — you haven't actually met, so the Add button stays off
+ *
+ * `eligible` deliberately mirrors the rate-each-other rule: if you could rate
+ * them, you can friend them. No-shows never become contacts.
+ */
+export type FriendState =
+  | "self"
+  | "friends"
+  | "outgoing"
+  | "incoming"
+  | "eligible"
+  | "locked";
+
+export type Friend = {
+  user: User;
+  /** ISO time the friendship was accepted. */
+  since: string;
+  /** Existing 1-on-1 thread when there is one, so the list can jump straight in
+   *  instead of round-tripping through openThreadWith. */
+  threadId?: string;
+};
+
+export type FriendRequest = {
+  user: User;
+  createdAt: string;
+  /** The activity you met at — answers "why is this person asking?". */
+  postTitle: string;
 };
 
 export type Message = {
@@ -728,7 +921,25 @@ export type Message = {
  *   • public_note_reply — someone replied to your public note.
  *   • order_request     — someone tapped a CTA to take your post; you (the
  *                         author) must accept/decline. Jump target is the order. */
-export type NotificationKind = "public_note_posted" | "public_note_reply" | "order_request";
+export type NotificationKind =
+  | "public_note_posted"
+  | "public_note_reply"
+  | "order_request"
+  | "order_accepted"
+  | "group_full"
+  | "start_decision"
+  | "checkin_open"
+  | "order_cancelled"
+  | "post_cancelled"
+  /** "I'm at the venue — where are you?", fired from the check-in card. */
+  | "nudge"
+  /** Someone left YOU a rating. Jump target is the order it came from. */
+  | "rating_received"
+  /** Someone you showed up with wants to be friends. Jump target is the
+   *  Friends list, where the accept/decline buttons live. */
+  | "friend_request"
+  /** They accepted your ask. Jump target is their profile. */
+  | "friend_accepted";
 
 export type Notification = {
   id: string;
@@ -751,6 +962,47 @@ export type Notification = {
   /** Short preview (reply text, or the take-request line). */
   excerpt: string;
 };
+
+/**
+ * The short phrase that follows the actor's name — "<Mia> wants to be friends".
+ *
+ * Single source of truth for notification wording, because one event is
+ * rendered in three places that have to agree: the in-app row, the browser
+ * notification raised from an open tab, and the OS push sent by the `web-push`
+ * Edge Function. (The Edge Function keeps its own copy — it can't import from
+ * the app bundle — so changes here need mirroring there.)
+ */
+export function notificationPredicate(kind: NotificationKind): string {
+  switch (kind) {
+    case "order_request":
+      return "wants to join your post";
+    case "order_accepted":
+      return "accepted your request";
+    case "group_full":
+      return "— your activity is full";
+    case "start_decision":
+      return "— time to confirm your activity";
+    case "checkin_open":
+      return "— check-in is open";
+    case "nudge":
+      return "is at the venue waiting for you";
+    case "rating_received":
+      return "rated you for your activity";
+    case "friend_request":
+      return "wants to be friends";
+    case "friend_accepted":
+      return "accepted your friend request";
+    case "order_cancelled":
+      return "cancelled their spot";
+    case "post_cancelled":
+      return "cancelled the activity";
+    case "public_note_reply":
+      return "replied to your note";
+    case "public_note_posted":
+    default:
+      return "left a note on your post";
+  }
+}
 
 /** Unread badge counts driving the orange dots on the Message tab and the
  *  Notification / Chat sub-tabs. */
@@ -868,17 +1120,6 @@ export function levelSatisfies(
   return c <= p.skillLevel; // max
 }
 
-// ---- Display helpers shared across screens ----
-/** Format an integer-cents hourly rate for display.
- *  0 → "Free". Otherwise "$X/hour" (no fractional dollars in MVP — pricing
- *  is whole-dollar). Centralised so currency formatting only lives here. */
-export function formatHourlyPrice(cents: number): string {
-  if (cents <= 0) return "Free";
-  const dollars = cents / 100;
-  // Whole-dollar prices look better without trailing ".00"
-  return Number.isInteger(dollars) ? `$${dollars}/hour` : `$${dollars.toFixed(2)}/hour`;
-}
-
 /** Whole-dollar when integral, else 2dp. Shared by the money badges. */
 function fmtDollars(cents: number): string {
   const d = cents / 100;
@@ -923,8 +1164,8 @@ export function postKindMeta(kind: PostKind): PostKindMeta {
         icon: "people-outline",
         color: "#3EC28F",
         cta: "I'm in",
-        blurb: "Let's do it together — peers, no one's the pro (free / split).",
-        defaultPriceMode: "free",
+        blurb: "Neighbourly help or finding a partner — paid in Karma, not cash.",
+        defaultPriceMode: "karma",
       };
     case "offer":
     default:
@@ -950,6 +1191,24 @@ export function resolvePriceMode(
   return p.priceCentsPerHour > 0 ? "paid" : "free";
 }
 
+/** Hereby never touches the money on a paid post; this is the sentence that
+ *  says so, shown under the rate in the composer and on the detail page. */
+export const PAYMENT_DISCLAIMER =
+  "Payment is settled directly between neighbors via Venmo/Zelle. Hereby charges $0 fee.";
+
+const PAYMENT_METHODS = ["Venmo", "Zelle", "Cash App", "PayPal", "Apple Pay", "Cash"];
+
+/** Squeeze a free-text payment note down to the one word a card has room for
+ *  ("Venmo when we're done" → "Venmo"). Falls back to nothing rather than
+ *  truncating mid-sentence — a half-shown note is worse than no note. */
+export function paymentMethodShort(note: string | undefined): string | undefined {
+  if (!note) return undefined;
+  const hit = PAYMENT_METHODS.find((m) => note.toLowerCase().includes(m.toLowerCase()));
+  if (hit) return hit;
+  const first = note.trim().split(/[\s,/·]+/)[0];
+  return first && first.length <= 10 ? first : undefined;
+}
+
 export type MoneyBadge = {
   /** Compact label for map cards, e.g. "$20/hr", "Up to $50", "Free", "Split". */
   label: string;
@@ -959,11 +1218,22 @@ export type MoneyBadge = {
   color: string;
 };
 
-/** At-a-glance money badge for Discover cards / bubbles. */
+/** At-a-glance money badge for Discover cards / bubbles.
+ *
+ *  Karma posts are the exception: their badge is a coin + points + tip emoji,
+ *  which no Ionicon can express, so cards render them through `MoneyTag`
+ *  instead. The entry here exists so callers that only want a colour/label
+ *  (map bubbles, compact rows) still get something sensible. */
 export function moneyBadge(
-  p: Pick<Post, "priceMode" | "priceCentsPerHour" | "budgetCents">,
+  p: Pick<Post, "priceMode" | "priceCentsPerHour" | "budgetCents" | "karmaPoints" | "tips">,
 ): MoneyBadge {
   switch (resolvePriceMode(p)) {
+    case "karma":
+      return {
+        label: `${KARMA_COIN} ${karmaPointsLabel(p.karmaPoints ?? karmaPointsFor(p.tips))}`,
+        icon: "sparkles-outline",
+        color: KARMA_COLOR,
+      };
     case "paid":
       return {
         label: p.priceCentsPerHour > 0 ? `$${fmtDollars(p.priceCentsPerHour)}/hr` : "Free",
@@ -986,9 +1256,17 @@ export function moneyBadge(
 
 /** Longer money label for the detail sheet (spells out the intent). */
 export function moneyExpectationLabel(
-  p: Pick<Post, "priceMode" | "priceCentsPerHour" | "budgetCents">,
+  p: Pick<Post, "priceMode" | "priceCentsPerHour" | "budgetCents" | "karmaPoints" | "tips">,
 ): string {
   switch (resolvePriceMode(p)) {
+    case "karma": {
+      const pts = karmaPointsLabel(p.karmaPoints ?? karmaPointsFor(p.tips));
+      const extras = (p.tips ?? [])
+        .map((t) => tipMeta(t))
+        .filter((t): t is TipOption => !!t && t.bonusPoints === 0)
+        .map((t) => `${t.emoji} ${t.label}`);
+      return [`${KARMA_COIN} ${pts}`, ...extras].join(" + ");
+    }
     case "paid":
       return p.priceCentsPerHour > 0 ? `$${fmtDollars(p.priceCentsPerHour)}/hour` : "Free";
     case "budget":

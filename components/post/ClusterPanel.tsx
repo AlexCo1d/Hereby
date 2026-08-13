@@ -19,7 +19,7 @@ import { PublicNoteSheet } from "./PublicNoteSheet";
 import { api } from "../../services/api";
 import { categoryVisual } from "../../services/categoryVisuals";
 import { INTERESTS } from "../../services/mock/data";
-import type { Post, User } from "../../services/types";
+import type { Order, Post, User } from "../../services/types";
 import {
   moneyBadge,
   postKindMeta,
@@ -32,6 +32,7 @@ import {
   isPostIncoming,
 } from "../../services/types";
 import { useAuth } from "../../stores/auth";
+import { shareActivity } from "../../services/share";
 import { colors } from "../../constants/theme";
 
 type Props = {
@@ -46,6 +47,12 @@ type Props = {
   /** Max panel height, supplied by the parent so it can scale with the device's
    *  map area instead of a fixed cap. Defaults to a sensible phone-friendly value. */
   maxHeight?: number;
+  /** List-view header text. Defaults to the map's "N posts here". */
+  title?: string;
+  /** Replaces the default "navigate to the new order" behaviour after a
+   *  successful take-order, so a host (e.g. the composer's pre-publish review)
+   *  can decide where to go instead. */
+  onOrderPlaced?: (order: Order) => void;
 };
 
 function fmtTime(iso: string) {
@@ -71,6 +78,8 @@ export function ClusterPanel({
   initialDetailId,
   onFocusPost,
   maxHeight = 420,
+  title,
+  onOrderPlaced,
 }: Props) {
   const me = useAuth((s) => s.user);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
@@ -133,6 +142,21 @@ export function ClusterPanel({
     };
   }, [detailPost]);
 
+  /** Outcome of the last share, shown as a label swap on the button itself —
+   *  a toast would have to be positioned inside this floating popup. */
+  const [shareLabel, setShareLabel] = useState<string | null>(null);
+  const onShare = async () => {
+    if (!detailPost) return;
+    const outcome = await shareActivity(
+      detailPost.id,
+      detailPost.title,
+      detailPost.authorId === me?.id,
+    );
+    if (outcome === "shared") return; // the share sheet is its own feedback
+    setShareLabel(outcome === "copied" ? "Copied" : "Can't share");
+    setTimeout(() => setShareLabel(null), 1600);
+  };
+
   const onTakeOrder = async () => {
     if (!detailPost || !me) return;
     if (detailPost.authorId === me.id) {
@@ -155,7 +179,8 @@ export function ClusterPanel({
         eduVerified: me.mode === "verified",
       };
       const order = await api.createOrder({ post: detailPost, takerUser });
-      router.push(`/order/${order.id}` as any);
+      if (onOrderPlaced) onOrderPlaced(order);
+      else router.push(`/order/${order.id}` as any);
     } catch (e: any) {
       Alert.alert("Couldn't place order", e?.message ?? "Please try again.");
     } finally {
@@ -194,9 +219,21 @@ export function ClusterPanel({
             <Ionicons name="chevron-back" size={18} color={colors.ink} />
             <Text className="text-xs font-semibold text-ink ml-0.5">Back</Text>
           </Pressable>
-          <Pressable onPress={onClose} hitSlop={8}>
-            <Ionicons name="close" size={18} color={colors.inkMuted} />
-          </Pressable>
+          <View className="flex-row items-center" style={{ gap: 14 }}>
+            <Pressable onPress={onShare} hitSlop={8} className="flex-row items-center">
+              <Ionicons
+                name={shareLabel ? "link" : "share-outline"}
+                size={15}
+                color={colors.brand}
+              />
+              <Text className="text-xs font-semibold ml-1" style={{ color: colors.brand }}>
+                {shareLabel ?? "Share"}
+              </Text>
+            </Pressable>
+            <Pressable onPress={onClose} hitSlop={8}>
+              <Ionicons name="close" size={18} color={colors.inkMuted} />
+            </Pressable>
+          </View>
         </View>
         <ScrollView
           showsVerticalScrollIndicator={false}
@@ -390,9 +427,9 @@ export function ClusterPanel({
 
   // ---- List view ---------------------------------------------------------
   return (
-    <View style={panelShell}>
+    <View style={[panelShell, { maxHeight }]}>
       <View style={headerRow}>
-        <Text className="text-xs font-bold text-ink">{posts.length} posts here</Text>
+        <Text className="text-xs font-bold text-ink">{title ?? `${posts.length} posts here`}</Text>
         <Pressable onPress={onClose} hitSlop={8}>
           <Ionicons name="close" size={18} color={colors.inkMuted} />
         </Pressable>

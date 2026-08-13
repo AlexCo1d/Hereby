@@ -8,9 +8,8 @@
 //     1v1 post that means "Matched"; for activity/event it's a running count.
 import { View, Text, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { colors } from "../../constants/theme";
 import type { Order, Post, User } from "../../services/types";
-import { moneyBadge } from "../../services/types";
+import { MoneyTag } from "./MoneyTag";
 import { Avatar } from "../common/Avatar";
 import { AvatarStack } from "../common/AvatarStack";
 
@@ -47,25 +46,32 @@ export function MyPostCard({
   // A post whose agreed end time lapsed with nobody joined is retired as
   // `cancelled` — it renders here only inside the History tab.
   const cancelled = post.status === "cancelled";
+  // Ran out the clock with nobody joining (migration 0020). Rendered like
+  // `cancelled` (grey, terminal) but labelled "Expired" so History can tell the
+  // two apart.
+  const expired = post.status === "expired";
+  const closed = cancelled || expired;
   // Prefer the real post lifecycle (0012): a single-seat post with an
   // outstanding request is `pending` (awaiting the author's accept), NOT
   // matched — so it must read "Pending", not "Matched". Fall back to the
   // seat count for older rows without a status.
-  const pending = !cancelled && post.status === "pending";
-  const waiting = pending || cancelled ? false : post.status ? post.status === "open" : taken === 0;
+  const pending = !closed && post.status === "pending";
+  const waiting = pending || closed ? false : post.status ? post.status === "open" : taken === 0;
   // Once the author has accepted, the host and the taker must read the SAME
   // status. The taker's OrderCard labels the accepted state "Upcoming", so the
   // host says "Upcoming" too (previously it read "Matched", which looked out of
   // sync with the joiner's side).
   const statusLabel = cancelled
     ? "Cancelled"
-    : pending
-      ? "Pending"
-      : waiting
-        ? "Open"
-        : is1v1
-          ? "Upcoming"
-          : `${taken}/${post.seats} joined`;
+    : expired
+      ? "Expired"
+      : pending
+        ? "Pending"
+        : waiting
+          ? "Open"
+          : is1v1
+            ? "Upcoming"
+            : `${taken}/${post.seats} joined`;
   // Amber for the two "awaiting" states (waiting / pending); green once matched;
   // grey once cancelled.
   const amber = waiting || pending;
@@ -106,7 +112,7 @@ export function MyPostCard({
     </View>
   );
   let leading = hourglass;
-  if (cancelled) {
+  if (closed) {
     leading = cancelledIcon;
   } else if (isGroup) {
     if (taken > 0) {
@@ -140,7 +146,7 @@ export function MyPostCard({
               paddingHorizontal: 10,
               paddingVertical: 2,
               borderRadius: 999,
-              backgroundColor: cancelled
+              backgroundColor: closed
                 ? "rgba(120,120,120,0.18)"
                 : amber
                   ? "rgba(255,203,31,0.18)"
@@ -149,7 +155,7 @@ export function MyPostCard({
           >
             <Text
               style={{
-                color: cancelled ? "#555" : amber ? "#B98800" : "#138C5E",
+                color: closed ? "#555" : amber ? "#B98800" : "#138C5E",
                 fontSize: 11,
                 fontWeight: "700",
               }}
@@ -162,17 +168,7 @@ export function MyPostCard({
         <Text className="text-xs text-ink-muted mt-0.5">{fmtWhen(post.startAt, post.endAt)}</Text>
 
         <View className="flex-row items-center mt-1">
-          {(() => {
-            const money = moneyBadge(post);
-            return (
-              <View className="flex-row items-center">
-                <Ionicons name={money.icon as any} size={12} color={money.color} />
-                <Text className="text-xs font-semibold ml-1" style={{ color: money.color }}>
-                  {money.label}
-                </Text>
-              </View>
-            );
-          })()}
+          <MoneyTag post={post} />
           {waiting ? (
             <Text className="text-xs text-ink-muted ml-2">· We'll notify you when someone joins</Text>
           ) : null}

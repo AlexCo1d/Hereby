@@ -108,7 +108,8 @@ export default function MyScreen() {
       // terminal by definition — its outcome (completed / no_show / cancelled)
       // lives in History, either as its order or as a synthesized entry — so it
       // never lingers in My Post regardless of check-in state.
-      const closed = p.status === "cancelled" || p.status === "completed";
+      const closed =
+        p.status === "cancelled" || p.status === "completed" || p.status === "expired";
       const expired = startMs(p.endAt) <= nowMs;
       if (closed || expired) continue;
       const takers = takersByPost.get(p.id) ?? [];
@@ -173,15 +174,23 @@ export default function MyScreen() {
       sort: startMs(o.startAt),
     }));
     // Retired authored posts that never produced an order (nobody joined and
-    // the time passed): synthesize a Cancelled History entry so they don't just
-    // vanish. Force the display status to `cancelled` so an expired `open` post
-    // reads "Cancelled" here, never a stale "Open/Waiting".
+    // the time passed): synthesize a History entry so they don't just vanish.
+    // A post the author deliberately cancelled reads "Cancelled"; one that
+    // simply ran out the clock with nobody joining reads "Expired". Posts still
+    // `open` client-side whose end time has lapsed (before the sweep persists
+    // `expired`) are shown as "Expired" too — never a stale "Open/Waiting".
     for (const p of myPosts) {
       if (orderedPostIds.has(p.id)) continue;
-      const closed = p.status === "cancelled" || p.status === "completed";
+      const closed =
+        p.status === "cancelled" || p.status === "completed" || p.status === "expired";
       const expired = startMs(p.endAt) <= nowMs;
       if (!closed && !expired) continue;
-      const displayStatus = p.status === "completed" ? "completed" : "cancelled";
+      const displayStatus =
+        p.status === "completed"
+          ? "completed"
+          : p.status === "cancelled"
+            ? "cancelled"
+            : "expired";
       items.push({ kind: "post", post: { ...p, status: displayStatus }, sort: startMs(p.startAt) });
     }
     // Unrated completed orders float to the top; then most recent first.

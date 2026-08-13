@@ -14,8 +14,13 @@ import { api } from "../../services/api";
 import type { ChatThread } from "../../services/types";
 import { colors } from "../../constants/theme";
 
-function timeAgo(iso: string) {
+// Empty string for "no time to show": either nothing has been said yet or the
+// stamp is somehow in the future, and "-3605m" is worse than nothing.
+function timeAgo(iso?: string) {
+  if (!iso) return "";
   const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 0) return "";
+  if (mins < 1) return "now";
   if (mins < 60) return `${mins}m`;
   const hours = Math.round(mins / 60);
   if (hours < 24) return `${hours}h`;
@@ -189,12 +194,31 @@ function ThreadRow({
         )}
         <View className="flex-1 ml-3">
           <View className="flex-row justify-between items-center">
-            <Text
-              className={`text-base ${unread ? "font-bold text-ink" : "font-semibold text-ink"}`}
-              numberOfLines={1}
-            >
-              {thread.isGroup ? (thread.title ?? "Group chat") : thread.counterpart.name}
-            </Text>
+            <View className="flex-row items-center flex-1 mr-2">
+              <Text
+                className={`text-base ${unread ? "font-bold text-ink" : "font-semibold text-ink"}`}
+                numberOfLines={1}
+                style={{ flexShrink: 1 }}
+              >
+                {thread.isGroup ? (thread.title ?? "Group chat") : thread.counterpart.name}
+              </Text>
+              {/* Marks the threads that survive past the activity that created
+                  them, so a friend doesn't get lost among one-off counterparts. */}
+              {thread.isFriend ? (
+                <View
+                  className="flex-row items-center ml-1.5 px-1.5 py-0.5 rounded-full"
+                  style={{ backgroundColor: "rgba(255,107,53,0.14)" }}
+                >
+                  <Ionicons name="people" size={9} color={colors.brand} />
+                  <Text
+                    className="text-[9px] font-bold ml-0.5"
+                    style={{ color: colors.brand, letterSpacing: 0.3 }}
+                  >
+                    FRIEND
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             <Text className="text-xs text-ink-muted">{timeAgo(thread.lastMessageAt)}</Text>
           </View>
           <View className="flex-row justify-between items-center mt-0.5">

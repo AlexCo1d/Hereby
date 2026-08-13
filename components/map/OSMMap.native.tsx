@@ -156,10 +156,18 @@ export function OSMMap(props: OSMMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.recenterToken, props.fixedRadiusMiles, span]);
 
+  // The viewer's own position is drawn on its own — never clustered, never
+  // tappable — so it can't merge into a count bubble or swallow a pin tap.
+  const meMarker = (props.markers ?? []).find((m) => m.variant === "me");
   const clusters = useMemo(() => {
     const w = dims.w > 0 ? dims.w : FALLBACK_MIN_DIM;
     const h = dims.h > 0 ? dims.h : FALLBACK_HEIGHT;
-    return clusterMarkers(props.markers ?? [], region, w, h);
+    return clusterMarkers(
+      (props.markers ?? []).filter((m) => m.variant !== "me"),
+      region,
+      w,
+      h,
+    );
   }, [props.markers, region, dims.w, dims.h]);
 
   const onClusterSelect = async (c: Cluster) => {
@@ -247,6 +255,22 @@ export function OSMMap(props: OSMMapProps) {
             strokeWidth={2}
             fillColor={"rgba(255,107,53,0.18)"}
           />
+        ) : null}
+        {meMarker ? (
+          <Marker
+            key={meMarker.id}
+            coordinate={{
+              latitude: meMarker.coordinate.lat,
+              longitude: meMarker.coordinate.lng,
+            }}
+            anchor={{ x: 0.5, y: 0.5 }}
+            tappable={false}
+            // The dot animates every frame, so the marker bitmap must keep
+            // being re-rasterised — the opposite of the cluster bubbles.
+            tracksViewChanges
+          >
+            {meMarker.render?.()}
+          </Marker>
         ) : null}
         {clusters.map((c) => {
           if (c.members.length === 1) {

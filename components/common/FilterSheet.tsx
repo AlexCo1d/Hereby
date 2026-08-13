@@ -96,7 +96,7 @@ function buildSlots(startMin: number, endMin: number): WheelItem[] {
 }
 
 /** Next 7 days as wheel items (Today / Tomorrow / "09/07" MM/DD). */
-export const DAY_ITEMS: WheelItem[] = (() => {
+const DAY_ITEMS: WheelItem[] = (() => {
   const base = startOfToday();
   const out: WheelItem[] = [];
   for (let off = 0; off < 7; off++) {
@@ -141,7 +141,7 @@ const KIND_OPTIONS: { value: PostKind; label: string }[] = [
 
 const FORMAT_LABELS: Record<PostFormat, { label: string; icon: keyof typeof Ionicons.glyphMap }> = {
   one_on_one: { label: "One-on-one", icon: "person-outline" },
-  activity: { label: "Activity", icon: "people-outline" },
+  activity: { label: "Group", icon: "people-outline" },
   event: { label: "Event", icon: "calendar-outline" },
 };
 

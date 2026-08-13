@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -13,11 +13,17 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
-import { Stars } from "../../components/common/Stars";
-import { Button } from "../../components/common/Button";
+import { RatingTiles } from "../../components/profile/RatingTiles";
 import { InterestPicker } from "../../components/common/InterestPicker";
 import { AvatarNameEditor } from "../../components/common/AvatarNameEditor";
+import { Toast } from "../../components/common/Toast";
 import { useAuth } from "../../stores/auth";
+import {
+  disablePush,
+  enablePush,
+  getPushState,
+  type PushState,
+} from "../../services/webPush";
 import { colors } from "../../constants/theme";
 
 export default function ProfileScreen() {
@@ -36,6 +42,19 @@ export default function ProfileScreen() {
   const [selectedInterests, setSelectedInterests] = useState<Set<string>>(
     new Set(user?.interestIds ?? []),
   );
+  // Bumped on each successful save so the "Saved" toast replays.
+  const [savedToken, setSavedToken] = useState(0);
+
+  // OS-level notifications for THIS device. The card in the Notification tab is
+  // the discovery path; this row is the permanent one, and the only place to
+  // turn them back off.
+  const [push, setPush] = useState<PushState>("unsupported");
+  useEffect(() => {
+    getPushState().then(setPush);
+  }, []);
+  const onTogglePush = useCallback(async () => {
+    setPush(push === "on" ? await disablePush() : await enablePush());
+  }, [push]);
 
   if (!user) {
     return (
@@ -62,7 +81,7 @@ export default function ProfileScreen() {
       bio: bioDraft,
       interestIds: Array.from(selectedInterests),
     });
-    Alert.alert("Saved", "Your profile has been updated.");
+    setSavedToken((n) => n + 1);
   };
 
   const onLogout = () => {
@@ -135,22 +154,16 @@ export default function ProfileScreen() {
           </View>
           <Text className="text-xs text-ink-muted mt-1">{user.email}</Text>
 
-          {/* Two rating scores per spec 0.7 */}
-          <View className="flex-row mt-5 w-full" style={{ gap: 12 }}>
-            <RatingTile
-              label="Rating received"
-              value={user.ratingReceived}
-              count={user.ratingReceivedCount}
-              hint="Average score others gave you"
-            />
-            <RatingTile
-              label="Rating given"
-              value={user.ratingGiven}
-              count={user.ratingGivenCount}
-              hint="Public — how generously you rate others"
-              isPublic
-            />
-          </View>
+          {/* Two rating scores per spec 0.7. Both tap through to the reviews
+              behind the number (see components/profile/RatingTiles). */}
+          <RatingTiles
+            userId={user.id}
+            received={user.ratingReceived}
+            receivedCount={user.ratingReceivedCount}
+            given={user.ratingGiven}
+            givenCount={user.ratingGivenCount}
+            isSelf
+          />
         </View>
 
         {/* Bio */}
@@ -198,10 +211,28 @@ export default function ProfileScreen() {
             onPress={() => router.push("/settings/area" as any)}
           />
           <Row icon="school-outline" label={`Campus: ${user.campusId.toUpperCase()}`} />
+          {/* Hidden where there's nothing to offer — a browser with no push
+              support, or an iPhone still in a tab (which gets step-by-step
+              install instructions in the Notification tab instead). */}
+          {push === "on" || push === "off" ? (
+            <Row
+              icon={push === "on" ? "notifications" : "notifications-off-outline"}
+              label={
+                push === "on"
+                  ? "Notifications on for this device"
+                  : "Turn on notifications for this device"
+              }
+              onPress={onTogglePush}
+            />
+          ) : null}
           <Row icon="log-out-outline" label="Log out" danger onPress={onLogout} />
         </Section>
       </ScrollView>
       </KeyboardAvoidingView>
+
+      {savedToken > 0 ? (
+        <Toast message="Saved" token={savedToken} onHide={() => setSavedToken(0)} />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -245,43 +276,5 @@ function Row({
       <View className="flex-1" />
       {onPress ? <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} /> : null}
     </Pressable>
-  );
-}
-
-function RatingTile({
-  label,
-  value,
-  count,
-  hint,
-  isPublic,
-}: {
-  label: string;
-  value: number;
-  count: number;
-  hint: string;
-  isPublic?: boolean;
-}) {
-  return (
-    <View
-      className="flex-1 rounded-2xl p-3"
-      style={{ backgroundColor: colors.surfaceSoft }}
-    >
-      <View className="flex-row items-center justify-between">
-        <Text className="text-xs font-semibold text-ink-muted">{label}</Text>
-        {isPublic ? (
-          <Text className="text-[9px] font-bold" style={{ color: colors.brand }}>
-            PUBLIC
-          </Text>
-        ) : null}
-      </View>
-      <View className="flex-row items-baseline mt-1">
-        <Text className="text-2xl font-bold text-ink">
-          {count === 0 ? "—" : value.toFixed(2)}
-        </Text>
-        <Text className="text-xs text-ink-muted ml-2">({count})</Text>
-      </View>
-      <Stars value={value} size={12} />
-      <Text className="text-[10px] text-ink-muted mt-1 leading-3">{hint}</Text>
-    </View>
   );
 }

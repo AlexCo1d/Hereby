@@ -1,9 +1,10 @@
-// Events tab — group activities (Posts whose format is not one_on_one).
-// Sources from the single Post table via `api.listPosts({ onlyEvents: true })`
-// so events and 1v1 posts share one schema. Tapping a card opens the same
-// provider/[id] detail screen used elsewhere.
+// Events tab — organized events ONLY (Posts whose format is `event`).
+// Group/activity and one-on-one posts are intentionally excluded here; they
+// surface on Discover instead. Sources from the single Post table via
+// `api.listPosts({ formats: ["event"] })` so all formats share one schema.
+// Tapping a card opens the same provider/[id] detail screen used elsewhere.
 import { useCallback, useEffect, useState } from "react";
-import { View, Text, TextInput, ScrollView, Pressable, ActivityIndicator } from "react-native";
+import { View, Text, TextInput, ScrollView, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
@@ -31,9 +32,10 @@ export default function EventsScreen() {
     try {
       const [list, myOrders] = await Promise.all([
         api.listPosts({
-          onlyEvents: true,
           query: query || undefined,
           ...facetsToFilter(facets),
+          // Events-only: hardcoded LAST so it always wins over any format facet.
+          formats: ["event"],
         }),
         api.listMyOrders(),
       ]);
@@ -97,7 +99,7 @@ export default function EventsScreen() {
         value={facets}
         onApply={setFacets}
         onClose={() => setFilterOpen(false)}
-        formatOptions={["activity", "event"] as PostFormat[]}
+        formatOptions={["event"] as PostFormat[]}
       />
 
       <ScrollView className="flex-1 px-4" contentContainerStyle={{ paddingBottom: 100 }}>
@@ -120,7 +122,7 @@ export default function EventsScreen() {
         )}
       </ScrollView>
 
-      <FloatingPostButton onPress={() => router.push("/post/new" as any)} />
+      <FloatingPostButton onPress={() => router.push("/post/new?mode=event" as any)} />
     </SafeAreaView>
   );
 }

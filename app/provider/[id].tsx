@@ -8,13 +8,18 @@ import { Avatar } from "../../components/common/Avatar";
 import { AvatarStack } from "../../components/common/AvatarStack";
 import { Stars } from "../../components/common/Stars";
 import { Button } from "../../components/common/Button";
+import { Toast } from "../../components/common/Toast";
 import { OSMMap } from "../../components/map/OSMMap";
 import { PublicNoteSheet } from "../../components/post/PublicNoteSheet";
+import { ShareToFriendsSheet } from "../../components/post/ShareToFriendsSheet";
+import { MoneyTag } from "../../components/post/MoneyTag";
+import { AddToCalendarButton } from "../../components/common/AddToCalendarButton";
 import { api } from "../../services/api";
 import type { Post, User } from "../../services/types";
 import {
-  moneyBadge,
+  PAYMENT_DISCLAIMER,
   moneyExpectationLabel,
+  resolvePriceMode,
   postKindMeta,
   describeSkillRequirement,
   levelSatisfies,
@@ -25,6 +30,8 @@ import {
   isPostIncoming,
 } from "../../services/types";
 import { useAuth } from "../../stores/auth";
+import { goBack } from "../../services/nav";
+import { shareActivity, activityUrl } from "../../services/share";
 import { INTERESTS } from "../../services/mock/data";
 import { colors } from "../../constants/theme";
 
@@ -57,6 +64,20 @@ export default function ProviderDetailScreen() {
    *  Drives the "already going" CTA + prevents double-orders. */
   const [existingOrderId, setExistingOrderId] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [friendShareOpen, setFriendShareOpen] = useState(false);
+  /** Bumped to show a toast after the share button did something worth naming
+   *  (the link went to the clipboard, or nothing worked). */
+  const [shareToast, setShareToast] = useState<{ token: number; message: string }>({
+    token: 0,
+    message: "",
+  });
+  /** A visitor who followed a shared link without an account. They see the whole
+   *  activity — time, place, host, who's going — but can't act on it. */
+  const anonymous = !me;
+  /** The fetch has finished, whatever it found. Without this, a shared link to a
+   *  post that's been deleted would sit on "Loading…" forever — much more likely
+   *  now that links get passed around outside the app. */
+  const [loaded, setLoaded] = useState(false);
 
   // Deep-link from a notification: /provider/[id]?note=<noteId> auto-opens the
   // public-note sheet and highlights the reply we were notified about.
@@ -66,6 +87,17 @@ export default function ProviderDetailScreen() {
 
   useEffect(() => {
     (async () => {
+      // A signed-out visitor came from a shared link, so the post and author
+      // have to come through the one read that doesn't require a session; the
+      // ordinary tables are closed to `anon`. They also have no orders to look
+      // up, and asking would fail against auth.uid()-scoped RLS.
+      if (anonymous) {
+        const pub = await api.getPublicActivity(id);
+        setPost(pub?.post ?? null);
+        setAuthor(pub?.author ?? null);
+        setLoaded(true);
+        return;
+      }
       const p = await api.getPost(id);
       setPost(p);
       if (p) {
@@ -74,8 +106,45 @@ export default function ProviderDetailScreen() {
         const found = mine.find((o) => o.postId === p.id && o.status !== "cancelled");
         setExistingOrderId(found?.id ?? null);
       }
+      setLoaded(true);
     })();
-  }, [id]);
+  }, [id, anonymous]);
+
+  const onShare = async () => {
+    if (!post) return;
+    const outcome = await shareActivity(post.id, post.title, post.authorId === me?.id);
+    if (outcome === "shared") return; // the share sheet is its own feedback
+    setShareToast({
+      token: Date.now(),
+      message:
+        outcome === "copied"
+          ? "Message copied — paste it anywhere"
+          : `Couldn't share. Link: ${activityUrl(post.id)}`,
+    });
+  };
+
+  // Author free-cancels the whole activity from its detail page — the option
+  // the 3h "start decision" notification points at when too few have joined.
+  // Cascade-cancels every live order (free, full refund) and notifies each
+  // participant; no fee ever falls on the host.
+  const onCancelPost = () => {
+    if (!post) return;
+    const commit = async () => {
+      await api.cancelPost(post.id);
+      const fresh = await api.getPost(post.id);
+      if (fresh) setPost(fresh);
+    };
+    const message =
+      "This cancels the activity for everyone who joined. They'll be notified and fully refunded — no fee to you. This can't be undone.";
+    if (typeof window !== "undefined") {
+      if (window.confirm(message)) commit();
+      return;
+    }
+    Alert.alert("Cancel this activity?", message, [
+      { text: "Keep it", style: "cancel" },
+      { text: "Cancel activity", style: "destructive", onPress: commit },
+    ]);
+  };
 
   const onTakeOrder = async () => {
     if (!post || !me) return;
@@ -121,7 +190,28 @@ export default function ProviderDetailScreen() {
   if (!post || !author) {
     return (
       <SafeAreaView className="flex-1 bg-surface" edges={["top"]}>
-        <Text className="text-ink-muted text-center mt-12">Loading…</Text>
+        {loaded ? (
+          <View className="flex-1 items-center justify-center px-8">
+            <Ionicons name="calendar-outline" size={40} color={colors.inkMuted} />
+            <Text className="text-base font-semibold text-ink mt-3 text-center">
+              This activity isn't available
+            </Text>
+            <Text className="text-sm text-ink-muted mt-1.5 text-center leading-5">
+              The link may be out of date, or the host removed it.
+            </Text>
+            <View className="mt-6" style={{ minWidth: 200 }}>
+              <Button
+                label={anonymous ? "Sign up to see what's on" : "Back to Discover"}
+                variant="primary"
+                onPress={() =>
+                  router.replace((anonymous ? "/(auth)/login" : "/(tabs)/discover") as any)
+                }
+              />
+            </View>
+          </View>
+        ) : (
+          <Text className="text-ink-muted text-center mt-12">Loading…</Text>
+        )}
       </SafeAreaView>
     );
   }
@@ -138,7 +228,12 @@ export default function ProviderDetailScreen() {
     <SafeAreaView className="flex-1 bg-surface" edges={["top"]}>
       {/* Header */}
       <View className="px-4 pt-2 pb-2 flex-row items-center border-b border-ink-line">
-        <Pressable onPress={() => router.back()} className="p-1 mr-2">
+        {/* A shared link opens cold with an empty history. Discover is guarded,
+            so a signed-out visitor is sent to login rather than a blank tab. */}
+        <Pressable
+          onPress={() => goBack(anonymous ? "/(auth)/login" : "/(tabs)/discover")}
+          className="p-1 mr-2"
+        >
           <Ionicons name="chevron-back" size={24} color={colors.ink} />
         </Pressable>
         <Text className="text-lg font-bold text-ink">{post.category}</Text>
@@ -185,7 +280,7 @@ export default function ProviderDetailScreen() {
             {group ? (
               <AvatarStack users={members} size={48} max={4} />
             ) : (
-              <Avatar uri={author.avatarUrl} size={56} />
+              <Avatar uri={author.avatarUrl} size={56} userId={author.id} />
             )}
             <View className="flex-1 ml-3">
               <View className="flex-row items-start justify-between">
@@ -194,16 +289,45 @@ export default function ProviderDetailScreen() {
                 <Text className="text-lg font-bold text-ink flex-1 mr-2">
                   {post.title}
                 </Text>
-                <Pressable className="flex-row items-center mt-1">
-                  <Ionicons name="share-outline" size={16} color={colors.brand} />
-                  <Text className="text-sm font-semibold ml-1" style={{ color: colors.brand }}>
-                    Share
-                  </Text>
-                </Pressable>
+                {/* Two ways out of here, deliberately side by side: Share is for
+                    people who aren't on Hereby yet, Friends is for the ones who
+                    are — and who you've already played with. Stacked so neither
+                    steals width from the title. */}
+                <View className="items-end mt-1">
+                  <Pressable onPress={onShare} className="flex-row items-center" hitSlop={8}>
+                    <Ionicons name="share-outline" size={16} color={colors.brand} />
+                    <Text className="text-sm font-semibold ml-1" style={{ color: colors.brand }}>
+                      Share
+                    </Text>
+                  </Pressable>
+                  {!anonymous ? (
+                    <Pressable
+                      onPress={() => setFriendShareOpen(true)}
+                      className="flex-row items-center mt-1.5"
+                      hitSlop={8}
+                    >
+                      <Ionicons name="people-outline" size={16} color={colors.brand} />
+                      <Text className="text-sm font-semibold ml-1" style={{ color: colors.brand }}>
+                        Friends
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
               <Text className="text-sm text-ink-muted mt-0.5">
                 {dayPrefix(post.startAt)} {fmtTime(post.startAt)} - {fmtTime(post.endAt)}
               </Text>
+              {/* Phone-only, and only while it's still ahead of us. */}
+              <AddToCalendarButton
+                event={{
+                  title: post.title,
+                  description: post.description,
+                  location: post.locationName,
+                  startAt: post.startAt,
+                  endAt: post.endAt,
+                  url: activityUrl(post.id),
+                }}
+              />
               <View className="flex-row items-center mt-1">
                 <Stars value={ratingInfo.rating} size={14} />
                 <Text className="ml-2 text-sm font-semibold text-ink">{ratingInfo.rating.toFixed(2)}</Text>
@@ -211,20 +335,30 @@ export default function ProviderDetailScreen() {
                   <Text className="ml-1.5 text-xs text-ink-muted">group avg</Text>
                 ) : null}
               </View>
-              {(() => {
-                const money = moneyBadge(post);
-                return (
-                  <View className="flex-row items-center mt-1">
-                    <Ionicons name={money.icon as any} size={15} color={money.color} />
-                    <Text
-                      className="text-base font-semibold ml-1"
-                      style={{ color: money.color }}
-                    >
-                      {moneyExpectationLabel(post)}
-                    </Text>
-                  </View>
-                );
-              })()}
+              <View className="flex-row items-center self-start mt-1.5">
+                <MoneyTag post={post} size="md" />
+              </View>
+              {/* Karma posts spell out the thank-yous in words underneath the
+                  pill — the emoji alone reads as decoration until you've seen
+                  it named once. */}
+              {resolvePriceMode(post) === "karma" ? (
+                <Text className="text-xs text-ink-muted mt-1 leading-4">
+                  {moneyExpectationLabel(post)} — no cash changes hands.
+                </Text>
+              ) : null}
+              {/* Paid posts carry the settlement note plus the standing
+                  disclaimer: Hereby never holds the money, so the two
+                  neighbours have to agree on it themselves. */}
+              {resolvePriceMode(post) === "paid" || resolvePriceMode(post) === "budget" ? (
+                <>
+                  {post.paymentNote ? (
+                    <Text className="text-xs text-ink mt-1 leading-4">{post.paymentNote}</Text>
+                  ) : null}
+                  <Text className="text-[11px] text-ink-muted mt-1 leading-4">
+                    {PAYMENT_DISCLAIMER}
+                  </Text>
+                </>
+              ) : null}
               {/* Kind chip — Offering / Looking for / Partnering. */}
               {(() => {
                 const km = postKindMeta(post.kind);
@@ -357,12 +491,29 @@ export default function ProviderDetailScreen() {
           </Text>
 
           {/* CTA row */}
-          {(() => {
+          {anonymous ? (
+            // Followed a shared link without an account: everything above is
+            // readable, but joining and public notes both need an identity.
+            <View className="mt-4">
+              <Button
+                label="Sign up to join"
+                variant="primary"
+                onPress={() => router.push("/(auth)/login" as any)}
+              />
+              <Text className="text-xs text-ink-muted mt-2.5 text-center leading-4">
+                Hereby is for students — verify with your .edu email to join this
+                activity, message the host, or post your own.
+              </Text>
+            </View>
+          ) : (() => {
             const full = (post.seatsTaken ?? 0) >= post.seats;
             const joined = !!existingOrderId;
             const isOwn = !!me && post.authorId === me.id;
             const pending = post.status === "pending";
-            const closed = post.status === "cancelled" || post.status === "completed";
+            const closed =
+              post.status === "cancelled" ||
+              post.status === "completed" ||
+              post.status === "expired";
             // Already agreed by someone else (1-on-1 booking confirmed) →
             // "Upcoming": locked to new joiners until it starts / frees up.
             // Group activities are never incoming — they keep filling seats.
@@ -376,7 +527,12 @@ export default function ProviderDetailScreen() {
             //               awaiting the author, so it's locked for others
             //   5. full    → "Full" disabled secondary
             //   6. open    → "I'll take that!" primary
+            // Host can free-cancel the whole activity while it's still live
+            // (not already closed/completed). This is the option the 3h
+            // "start decision" reminder deep-links to.
+            const canHostCancel = isOwn && !closed;
             return (
+              <>
               <View className="flex-row mt-4">
                 <Button
                   label="Public note"
@@ -448,6 +604,14 @@ export default function ProviderDetailScreen() {
                   />
                 )}
               </View>
+              {canHostCancel ? (
+                <Pressable onPress={onCancelPost} className="mt-3 self-center" hitSlop={8}>
+                  <Text className="text-xs font-semibold" style={{ color: "#E5484D" }}>
+                    Cancel this activity
+                  </Text>
+                </Pressable>
+              ) : null}
+              </>
             );
           })()}
         </View>
@@ -459,6 +623,26 @@ export default function ProviderDetailScreen() {
         authorId={post.authorId}
         title={post.title}
         highlightNoteId={note}
+      />
+      <ShareToFriendsSheet
+        visible={friendShareOpen}
+        postId={post.id}
+        onClose={() => setFriendShareOpen(false)}
+        onSent={(count) =>
+          setShareToast({
+            token: Date.now(),
+            message:
+              count > 0
+                ? `Sent to ${count} ${count === 1 ? "friend" : "friends"}`
+                : "Couldn't send that — try again",
+          })
+        }
+      />
+      <Toast
+        message={shareToast.message}
+        icon="link"
+        token={shareToast.token}
+        onHide={() => setShareToast({ token: 0, message: "" })}
       />
     </SafeAreaView>
   );

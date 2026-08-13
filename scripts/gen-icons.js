@@ -57,7 +57,7 @@ function sample(x, y, S, cornerR, scale) {
   return [...ORANGE, 255];
 }
 
-function render(S, file, { cornerR = S * 0.22, scale = 1 } = {}) {
+function render(S, file, { cornerR = S * 0.22, scale = 1, dir = "assets" } = {}) {
   const png = new PNG({ width: S, height: S });
   const SS = 3; // supersample grid
   for (let py = 0; py < S; py++) {
@@ -86,8 +86,10 @@ function render(S, file, { cornerR = S * 0.22, scale = 1 } = {}) {
       png.data[idx + 3] = Math.round(aAvg);
     }
   }
-  const out = path.join(__dirname, "..", "assets", file);
-  png.pack().pipe(fs.createWriteStream(out)).on("finish", () => console.log("wrote", file));
+  const outDir = path.join(__dirname, "..", dir);
+  fs.mkdirSync(outDir, { recursive: true });
+  const out = path.join(outDir, file);
+  png.pack().pipe(fs.createWriteStream(out)).on("finish", () => console.log("wrote", dir + "/" + file));
 }
 
 // Web favicon + browser tab + native app icon: rounded-square orange tile.
@@ -97,3 +99,12 @@ render(1024, "splash-icon.png", {});
 // Android adaptive foreground: full-bleed (bg colour set in app.json), pin
 // pulled into the circular safe zone.
 render(1024, "adaptive-icon.png", { cornerR: 0, scale: 0.72 });
+// PWA icons. These go in public/ (copied verbatim into dist/) rather than
+// assets/, because both the web app manifest and the service worker's
+// showNotification() reference them by fixed URL — a content-hashed bundle
+// asset has no stable path a push payload could point at.
+// 180 is what iOS reads for the Home Screen icon (apple-touch-icon); 192/512
+// are the manifest sizes Chrome/Android want.
+render(180, "apple-touch-icon.png", { dir: "public" });
+render(192, "icon-192.png", { dir: "public" });
+render(512, "icon-512.png", { dir: "public" });

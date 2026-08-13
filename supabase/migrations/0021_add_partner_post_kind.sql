@@ -1,0 +1,11 @@
+-- 0021_add_partner_post_kind.sql
+--
+-- The `post_kind` enum was created back in 0001 with only ('offer', 'seek'), but
+-- the app has since grown a third kind, "partner" ("let's do this together" —
+-- peers, no one is the service provider). The composer happily lets people pick
+-- it, but the INSERT then failed at the database with:
+--     invalid input value for enum post_kind: "partner"
+-- Add the missing value so partner posts can be created.
+--
+-- `IF NOT EXISTS` makes this idempotent (safe to re-run / no-op if already present).
+alter type post_kind add value if not exists 'partner';

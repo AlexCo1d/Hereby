@@ -1,81 +1,43 @@
 // A round "use my current location" button, meant to float bottom-right over a
-// map. Requests permission, reads one GPS fix, and hands the coords back.
-// Works on native (expo-location) and web (the same module proxies to the
-// browser Geolocation API).
+// map. Reads one GPS fix and hands the coords back.
 import { useState } from "react";
-import { Pressable, ActivityIndicator, Platform } from "react-native";
+import { Pressable, ActivityIndicator } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import * as Location from "expo-location";
 import { colors } from "../../constants/theme";
 import { notify } from "../../services/notify";
+import { getOneFix, GeoError } from "../../services/geo";
 
 type Props = {
   onLocate: (coord: { lat: number; lng: number }) => void;
   /** Distance from the bottom edge (to clear sliders / CTAs). Default 16. */
   bottom?: number;
+  /** Distance from the right edge. Default 14; override to align over a
+   *  wider FAB column (e.g. the Discover radar/+ stack). */
+  right?: number;
 };
 
-export function LocateButton({ onLocate, bottom = 16 }: Props) {
+export function LocateButton({ onLocate, bottom = 16, right = 14 }: Props) {
   const [busy, setBusy] = useState(false);
 
-  const locate = async () => {
+  // NOT async, and `getOneFix()` is called before any await: on web the browser
+  // only honours a geolocation request issued synchronously from the gesture.
+  const locate = () => {
     if (busy) return;
-
-    // Web: call the browser Geolocation API DIRECTLY inside the click handler.
-    // Safari/iOS (and Edge) only honour a geolocation request when it's invoked
-    // synchronously from a user gesture. Awaiting expo-location's permission
-    // check first (as the native path does) drops out of the gesture, so the
-    // request silently never fires — the classic "spinner then nothing".
-    // navigator.geolocation shows the browser's own permission prompt, so no
-    // separate permission step is needed here.
-    if (Platform.OS === "web") {
-      if (typeof navigator === "undefined" || !navigator.geolocation) {
-        notify(
-          "Location unavailable",
-          "This browser can't share your location. Search or pan the map instead.",
-        );
-        return;
-      }
-      setBusy(true);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setBusy(false);
-          onLocate({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        },
-        (err) => {
-          setBusy(false);
-          notify(
-            "Couldn't get location",
-            err.code === err.PERMISSION_DENIED
-              ? "Allow location access for this site in your browser, then try again. On Windows, also check that Location services are turned on."
-              : "Location timed out. Make sure location services are on, or search / pan the map instead.",
-          );
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
-      );
-      return;
-    }
-
-    // Native: expo-location with an explicit foreground permission request.
     setBusy(true);
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
+    getOneFix()
+      .then(onLocate)
+      .catch((e: unknown) => {
+        const code = e instanceof GeoError ? e.code : "unavailable";
         notify(
-          "Location permission needed",
-          "Enable location for Hereby in Settings to center the map on you.",
+          "Couldn't get location",
+          code === "unsupported"
+            ? "This browser can't share your location. Search or pan the map instead."
+            : code === "denied"
+              ? "Allow location access for this site, then try again. On Windows, also check that Location services are turned on."
+              : "Location timed out. Make sure location services are on, or search / pan the map instead.",
         );
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      onLocate({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-    } catch {
-      notify("Couldn't get location", "Try again, or search / pan the map instead.");
-    } finally {
-      setBusy(false);
-    }
+      })
+      .finally(() => setBusy(false));
   };
 
   return (
@@ -84,7 +46,7 @@ export function LocateButton({ onLocate, bottom = 16 }: Props) {
       disabled={busy}
       style={{
         position: "absolute",
-        right: 14,
+        right,
         bottom,
         width: 44,
         height: 44,

@@ -1,4 +1,11 @@
 import "../global.css";
+// Side-effect import: snapshots the cold-open URL before the router rewrites it,
+// so an email deep link survives a logged-out login bounce (see services/deepLink).
+import "../services/deepLink";
+// Side-effect import: Chromium fires `beforeinstallprompt` once, before any
+// screen mounts. Catching it here is what lets the onboarding install step
+// offer a one-tap install instead of a list of menu items.
+import "../services/pwaInstall";
 import { useEffect } from "react";
 import { Stack } from "expo-router";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -59,12 +66,17 @@ export default function RootLayout() {
           <Stack.Screen name="(onboarding)" />
         </Stack.Protected>
 
+        {/* Activity detail sits OUTSIDE every guard: it's the target of the
+            share link, so a visitor with no account has to be able to load it.
+            The screen itself renders read-only with a sign-up CTA when there's
+            no session (see app/provider/[id].tsx). */}
+        <Stack.Screen
+          name="provider/[id]"
+          options={{ presentation: "card", animation: "slide_from_right" }}
+        />
+
         <Stack.Protected guard={fullyAuthed}>
           <Stack.Screen name="(tabs)" />
-          <Stack.Screen
-            name="provider/[id]"
-            options={{ presentation: "card", animation: "slide_from_right" }}
-          />
           <Stack.Screen
             name="order/[id]"
             options={{ presentation: "card", animation: "slide_from_right" }}
@@ -79,6 +91,14 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="profile/index"
+            options={{ presentation: "card", animation: "slide_from_right" }}
+          />
+          <Stack.Screen
+            name="user/[id]"
+            options={{ presentation: "card", animation: "slide_from_right" }}
+          />
+          <Stack.Screen
+            name="ratings/[id]"
             options={{ presentation: "card", animation: "slide_from_right" }}
           />
           <Stack.Screen

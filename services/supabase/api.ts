@@ -7,10 +7,14 @@
 // nudges) or tables not yet exercised. Each TODO names exactly what's left.
 import { supabase } from "./client";
 import type { HerebyApi } from "../api";
+import { shareMessage } from "../share";
 import type {
   CancelReason,
   ChatThread,
   DiscoverFilter,
+  Friend,
+  FriendRequest,
+  FriendState,
   Message,
   Notification,
   Order,
@@ -18,11 +22,21 @@ import type {
   PublicNote,
   PublicNoteReplyTo,
   Rating,
+  RatingEntry,
   UnreadCounts,
   User,
 } from "../types";
 
 // ── row → domain mappers ──────────────────────────────────────────────────
+// Exactly the columns `rowToUser` reads, and only ever applied to your OWN row
+// on `public.users` — since migration 0033 that is the only row the policy
+// lets a session select. Other people's profiles come from the
+// `public_profiles` view, which omits `email` and `center_lat`/`center_lng` at
+// the schema level, so no call site can ask for them even by accident.
+const USER_COLUMNS =
+  "id,name,avatar_url,level,bio,edu_verified,interest_ids," +
+  "rating_received,rating_received_count,rating_given,rating_given_count";
+
 function rowToUser(r: any): User {
   return {
     id: r.id,
@@ -31,6 +45,8 @@ function rowToUser(r: any): User {
     level: r.level ?? undefined,
     rating: Number(r.rating_received ?? 0),
     ratingCount: r.rating_received_count ?? 0,
+    ratingGiven: Number(r.rating_given ?? 0),
+    ratingGivenCount: r.rating_given_count ?? 0,
     bio: r.bio ?? undefined,
     eduVerified: !!r.edu_verified,
     interests: r.interest_ids ?? [],
@@ -50,12 +66,17 @@ function rowToPost(r: any): Post {
     priceCentsPerHour: r.price_cents_per_hour ?? 0,
     priceMode: r.price_mode ?? undefined,
     budgetCents: r.budget_cents ?? 0,
+    karmaPoints: r.karma_points ?? 0,
+    tips: r.tips ?? undefined,
+    paymentNote: r.payment_note ?? undefined,
     cancellationFeeCents: r.cancellation_fee_cents ?? 0,
     skillLevel: r.skill_level ?? undefined,
     skillMode: r.skill_mode ?? undefined,
     seats: r.seats,
+    minToStart: r.min_to_start ?? 1,
     seatsTaken: r.seats_taken ?? 0,
     startAt: r.start_at,
+    latestStartAt: r.latest_start_at ?? undefined,
     endAt: r.end_at,
     location: { lat: r.lat, lng: r.lng },
     locationName: r.location_name ?? undefined,
@@ -86,11 +107,16 @@ function postToInsert(input: Omit<Post, "id" | "postedAt">) {
     price_cents_per_hour: input.priceCentsPerHour,
     price_mode: input.priceMode ?? null,
     budget_cents: input.budgetCents ?? 0,
+    karma_points: input.karmaPoints ?? 0,
+    tips: input.tips ?? [],
+    payment_note: input.paymentNote ?? null,
     cancellation_fee_cents: input.cancellationFeeCents ?? 0,
     skill_level: input.skillLevel ?? null,
     skill_mode: input.skillMode ?? "any",
     seats: input.seats,
+    min_to_start: input.minToStart ?? 1,
     start_at: input.startAt,
+    latest_start_at: input.latestStartAt ?? null,
     end_at: input.endAt,
     lat: input.location.lat,
     lng: input.location.lng,
@@ -109,7 +135,7 @@ async function uid(): Promise<string> {
 export const supabaseApi: HerebyApi = {
   async getCurrentUser() {
     const id = await uid();
-    const { data, error } = await supabase.from("users").select("*").eq("id", id).single();
+    const { data, error } = await supabase.from("users").select(USER_COLUMNS).eq("id", id).single();
     if (error) throw error;
     return rowToUser(data);
   },
@@ -133,6 +159,15 @@ export const supabaseApi: HerebyApi = {
     if (!data) return null;
     return rowToPost({ ...data, seats_taken: data.post_seats_taken?.seats_taken ?? 0 });
   },
+  async getPublicActivity(id) {
+    // 0025: a SECURITY DEFINER read granted to `anon`, because posts_read and
+    // users_read both require an authenticated role.
+    const { data, error } = await supabase.rpc("public_activity", { p_post_id: id });
+    if (error) throw error;
+    if (!data) return null;
+    const payload = data as { post: any; author: any };
+    return { post: rowToPost(payload.post), author: rowToUser(payload.author) };
+  },
   async createPost(input) {
     const { data, error } = await supabase.from("posts").insert(postToInsert(input)).select().single();
     if (error) throw error;
@@ -149,11 +184,16 @@ export const supabaseApi: HerebyApi = {
     if (patch.priceCentsPerHour !== undefined) row.price_cents_per_hour = patch.priceCentsPerHour;
     if (patch.priceMode !== undefined) row.price_mode = patch.priceMode;
     if (patch.budgetCents !== undefined) row.budget_cents = patch.budgetCents;
+    if (patch.karmaPoints !== undefined) row.karma_points = patch.karmaPoints;
+    if (patch.tips !== undefined) row.tips = patch.tips ?? [];
+    if (patch.paymentNote !== undefined) row.payment_note = patch.paymentNote ?? null;
     if (patch.cancellationFeeCents !== undefined) row.cancellation_fee_cents = patch.cancellationFeeCents;
     if (patch.skillLevel !== undefined) row.skill_level = patch.skillLevel;
     if (patch.skillMode !== undefined) row.skill_mode = patch.skillMode;
     if (patch.seats !== undefined) row.seats = patch.seats;
+    if (patch.minToStart !== undefined) row.min_to_start = patch.minToStart;
     if (patch.startAt !== undefined) row.start_at = patch.startAt;
+    if (patch.latestStartAt !== undefined) row.latest_start_at = patch.latestStartAt ?? null;
     if (patch.endAt !== undefined) row.end_at = patch.endAt;
     if (patch.location !== undefined) {
       row.lat = patch.location.lat;
@@ -164,6 +204,12 @@ export const supabaseApi: HerebyApi = {
     const { data, error } = await supabase.from("posts").update(row).eq("id", id).select().single();
     if (error) throw error;
     return rowToPost(data);
+  },
+  async getKarmaBalance() {
+    const id = await uid();
+    const { data, error } = await supabase.from("users").select("karma").eq("id", id).single();
+    if (error) throw error;
+    return data?.karma ?? 0;
   },
   async listMyPosts() {
     const id = await uid();
@@ -214,8 +260,7 @@ export const supabaseApi: HerebyApi = {
     return o;
   },
   async startLocationCheckIn(orderId) {
-    // TODO(migration): start_location_check_in(p_order_id) sets the caller's
-    // party to `locating` while the device confirms GPS proximity.
+    // 0023: sets the caller's party to `locating` while the device reads GPS.
     const { error } = await supabase.rpc("start_location_check_in", {
       p_order_id: orderId,
     });
@@ -224,11 +269,14 @@ export const supabaseApi: HerebyApi = {
     if (!o) throw new Error("Order not found");
     return o;
   },
-  async resolveLocationCheckIn(orderId) {
-    // TODO(migration): resolve_location_check_in(p_order_id) confirms the
-    // caller once GPS matched the venue (~100m). Server re-validates location.
+  async resolveLocationCheckIn(orderId, coord) {
+    // 0023: the server does the haversine itself and either confirms the caller
+    // or resets them to `pending`. We only hand over the raw fix — the distance
+    // check must not be trusted to the client.
     const { error } = await supabase.rpc("resolve_location_check_in", {
       p_order_id: orderId,
+      p_lat: coord?.lat ?? null,
+      p_lng: coord?.lng ?? null,
     });
     if (error) throw error;
     const o = await this.getOrder(orderId);
@@ -236,9 +284,8 @@ export const supabaseApi: HerebyApi = {
     return o;
   },
   async manualCheckIn(orderId, targetUserId: string) {
-    // TODO(migration): manual_check_in(p_order_id, p_target_user_id) lets a
-    // present member vouch for another roster member. Server enforces that the
-    // caller has already checked themselves in.
+    // 0023: lets a present member vouch for another roster member. The server
+    // enforces that the caller has already checked themselves in.
     const { error } = await supabase.rpc("manual_check_in", {
       p_order_id: orderId,
       p_target_user_id: targetUserId,
@@ -248,15 +295,21 @@ export const supabaseApi: HerebyApi = {
     if (!o) throw new Error("Order not found");
     return o;
   },
-  async cancelOrder(orderId, _by, reason: CancelReason) {
-    const { error } = await supabase.rpc("cancel_order", {
-      p_order_id: orderId,
-      p_reason: reason,
-    });
+  async cancelOrder(orderId, _by, _reason: CancelReason) {
+    // The server derives the reason + cancellation-fee marking itself (a cancel
+    // within 3h of start records post.cancellation_fee_cents against the taker),
+    // so `by`/`reason` are ignored here — kept for the shared interface / mock.
+    const { error } = await supabase.rpc("cancel_order", { p_order_id: orderId });
     if (error) throw error;
     const o = await this.getOrder(orderId);
     if (!o) throw new Error("Order not found");
     return o;
+  },
+  async cancelPost(postId) {
+    // Author scraps the whole post: cascade-cancels every live order and emails
+    // each participant. Free (no fee). Server enforces author-only via auth.uid().
+    const { error } = await supabase.rpc("cancel_post", { p_post_id: postId });
+    if (error) throw error;
   },
   async completeOrder(orderId) {
     const { error } = await supabase.rpc("complete_order", { p_order_id: orderId });
@@ -405,7 +458,10 @@ export const supabaseApi: HerebyApi = {
   async listPublicNotes(postId) {
     const { data, error } = await supabase
       .from("post_notes")
-      .select("*, author:users(*)")
+      // `public_profiles`, not `users`: this embed runs for every note author
+      // on the thread, i.e. always other people. `*` is safe here precisely
+      // because the view has no email/coordinate columns to return.
+      .select("*, author:public_profiles!post_notes_author_id_fkey(*)")
       .eq("post_id", postId)
       .order("created_at", { ascending: true });
     if (error) throw error;
@@ -448,7 +504,7 @@ export const supabaseApi: HerebyApi = {
         text,
         reply_to_note_id: replyTo?.noteId ?? null,
       })
-      .select("*, author:users(*)")
+      .select("*, author:public_profiles!post_notes_author_id_fkey(*)")
       .single();
     if (error) throw error;
     return {
@@ -505,8 +561,108 @@ export const supabaseApi: HerebyApi = {
   },
 
   async getUser(id) {
-    const { data, error } = await supabase.from("users").select("*").eq("id", id).maybeSingle();
+    // Someone else's profile — must come from the view, not `users`.
+    const { data, error } = await supabase
+      .from("public_profiles")
+      .select(USER_COLUMNS)
+      .eq("id", id)
+      .maybeSingle();
     if (error) throw error;
     return data ? rowToUser(data) : null;
+  },
+  async listRatings(userId, direction) {
+    // ratings_for_user is SECURITY DEFINER and does the visibility check
+    // itself — asking for someone else's `given` list raises there, not here.
+    const { data, error } = await supabase.rpc("ratings_for_user", {
+      p_user_id: userId,
+      p_direction: direction,
+    });
+    if (error) throw error;
+    // Already camelCase, and `user` is fn_user_json (the same shape rowToUser
+    // produces), so this passes straight through like orders_for_viewer.
+    return (data as any[]) as RatingEntry[];
+  },
+
+  // ── friends ──────────────────────────────────────────────────────────────
+  // Every mutation is a SECURITY DEFINER RPC that re-checks eligibility, so
+  // there is nothing to validate here — a thrown Postgres error IS the answer.
+  async listFriends() {
+    const { data, error } = await supabase.rpc("friends_for_viewer");
+    if (error) throw error;
+    // `user` is fn_user_json, already the shape rowToUser produces.
+    return (data as any[]) as Friend[];
+  },
+  async listFriendRequests() {
+    const { data, error } = await supabase.rpc("friend_requests_for_viewer");
+    if (error) throw error;
+    return (data as any[]) as FriendRequest[];
+  },
+  async getFriendState(userId) {
+    const { data, error } = await supabase.rpc("friendship_state", { p_user_id: userId });
+    if (error) throw error;
+    return data as FriendState;
+  },
+  async sendFriendRequest(userId) {
+    const { data, error } = await supabase.rpc("send_friend_request", { p_user_id: userId });
+    if (error) throw error;
+    return data as FriendState;
+  },
+  async acceptFriendRequest(userId) {
+    const { data, error } = await supabase.rpc("accept_friend_request", { p_user_id: userId });
+    if (error) throw error;
+    return data as FriendState;
+  },
+  async declineFriendRequest(userId) {
+    const { data, error } = await supabase.rpc("decline_friend_request", { p_user_id: userId });
+    if (error) throw error;
+    return data as FriendState;
+  },
+  async removeFriend(userId) {
+    const { data, error } = await supabase.rpc("remove_friend", { p_user_id: userId });
+    if (error) throw error;
+    return data as FriendState;
+  },
+  async shareToFriends(postId, friendIds) {
+    if (friendIds.length === 0) return 0;
+    const me = await uid();
+    const { data: post } = await supabase
+      .from("posts")
+      .select("author_id")
+      .eq("id", postId)
+      .maybeSingle();
+    const body = shareMessage(postId, post?.author_id === me);
+    // Sequential, not Promise.all: open_thread_with is a get-or-create, and
+    // firing several at once for the same pair races on the unique(user_a,
+    // user_b) constraint. A share list is a handful of people, not a mailing.
+    let sent = 0;
+    for (const friendId of friendIds) {
+      try {
+        const thread = await this.openThreadWith({ withUserId: friendId });
+        await this.sendMessage(thread.id, body);
+        sent++;
+      } catch {
+        // One blocked/removed friend shouldn't sink the whole send. The count
+        // the caller reports is what actually landed.
+      }
+    }
+    return sent;
+  },
+
+  // ── push subscriptions ───────────────────────────────────────────────────
+  async savePushSubscription(sub) {
+    const { error } = await supabase.rpc("save_push_subscription", {
+      p_endpoint: sub.endpoint,
+      p_p256dh: sub.p256dh,
+      p_auth: sub.auth,
+      p_platform: "web",
+      p_user_agent: sub.userAgent ?? null,
+    });
+    if (error) throw error;
+  },
+  async deletePushSubscription(endpoint) {
+    const { error } = await supabase.rpc("delete_push_subscription", {
+      p_endpoint: endpoint,
+    });
+    if (error) throw error;
   },
 };

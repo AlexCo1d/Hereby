@@ -12,12 +12,6 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["serve", "dist", "-s", "-l", "5000"],
       "port": 5000
-    },
-    {
-      "name": "dist-mock",
-      "runtimeExecutable": "npx",
-      "runtimeArgs": ["serve", "dist-mock", "-s", "-l", "5050"],
-      "port": 5050
     }
   ]
 }

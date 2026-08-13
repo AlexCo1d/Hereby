@@ -21,14 +21,20 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { INTERESTS } from "../../services/mock/data";
 import type { InterestCategory } from "../../services/types";
+import { categoryVisual } from "../../services/categoryVisuals";
 import { colors } from "../../constants/theme";
 
 const CATEGORY_ORDER: InterestCategory[] = [
   "Sports",
   "Skills & Hobby Sharing",
+  "Social & Leisure",
   "Language Exchange",
   "Academic & Career",
 ];
+
+// Emoji glyph for a preset tag, resolved from the shared visual map so the
+// onboarding grid + autocomplete rows read at a glance (font-independent).
+const tagEmoji = (label: string) => categoryVisual({ category: label }).emoji;
 
 const MAX_CUSTOM_TAGS = 12;
 const MAX_TAG_LEN = 24;
@@ -217,6 +223,7 @@ export function InterestPicker({
     const m: Record<InterestCategory, typeof INTERESTS> = {
       Sports: [],
       "Skills & Hobby Sharing": [],
+      "Social & Leisure": [],
       "Language Exchange": [],
       "Academic & Career": [],
     };
@@ -325,7 +332,7 @@ export function InterestPicker({
               className="flex-row items-center px-4 py-2.5 border-b"
               style={{ borderColor: colors.line }}
             >
-              <Ionicons name="pricetag-outline" size={15} color={colors.brand} />
+              <Text style={{ fontSize: 16 }}>{tagEmoji(t.label)}</Text>
               <Text className="text-sm text-ink ml-2 flex-1">{t.label}</Text>
               <Text className="text-[11px] text-ink-muted">{t.category}</Text>
             </Pressable>
@@ -429,13 +436,15 @@ export function InterestPicker({
                     onPress={() => onToggleInterest(t.id)}
                     className="flex-row items-center rounded-full"
                     style={{
-                      paddingHorizontal: 14,
+                      paddingLeft: 10,
+                      paddingRight: 14,
                       height: 34,
                       backgroundColor: colors.surfaceSoft,
                       borderWidth: 1,
                       borderColor: colors.line,
                     }}
                   >
+                    <Text style={{ fontSize: 14, marginRight: 5 }}>{tagEmoji(t.label)}</Text>
                     <Text className="text-sm font-medium" style={{ color: colors.ink }}>
                       {t.label}
                     </Text>

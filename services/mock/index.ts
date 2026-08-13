@@ -1,4 +1,5 @@
 import type { HerebyApi } from "../api";
+import { shareMessage } from "../share";
 import {
   ME,
   MESSAGES,
@@ -7,24 +8,27 @@ import {
   POSTS,
   PUBLIC_NOTES,
   THREADS,
-  UCF_CENTER,
   USERS,
 } from "./data";
 import type {
   CancelReason,
   ChatThread,
   DiscoverFilter,
-  Notification,
+  Friend,
+  FriendRequest,
+  FriendState,
+  LatLng,
   Order,
   PartyCheckIn,
   Post,
   PublicNote,
-  PublicNoteReplyTo,
   Rating,
   RosterEntry,
   User,
 } from "../types";
 import {
+  BASE_KARMA_POINTS,
+  CHECK_IN_RADIUS_METERS,
   FEE_POLICY_VERSION,
   MAX_PENDING_ROUNDS,
   NO_SHOW_AFTER_START_MS,
@@ -69,7 +73,9 @@ function applyFilter<
   // Closed posts (author-cancelled or abandoned "no-response" posts) never
   // surface on Discover / Events. `listMyPosts` bypasses this filter so the
   // author still sees their own closed posts.
-  let out = list.filter((p) => p.status !== "cancelled" && p.status !== "completed");
+  let out = list.filter(
+    (p) => p.status !== "cancelled" && p.status !== "completed" && p.status !== "expired",
+  );
   // Discover/Events never show a post whose start time has already passed — it's
   // in progress or over, so it comes off the map. Upcoming posts stay, whether
   // still `open` or already agreed ("in-coming"); the UI greys the latter.
@@ -216,8 +222,27 @@ function registerUser(u: User): void {
   if (u.id !== ME.id && !USERS.some((x) => x.id === u.id)) USERS.push(u);
 }
 
+// ── Karma ────────────────────────────────────────────────────────────────
+// Hereby's non-cash currency. A Partnering post debits its author the moment it
+// goes live and credits whoever actually turns up and completes it, so the
+// balance is a rough measure of "has this person given more than they've taken".
+//
+// Everyone starts with a small float — a brand-new account with zero Karma
+// couldn't post at all, which would be a strange first experience.
+const STARTING_KARMA = 10;
+const karmaBalances = new Map<string, number>();
+
+function karmaOf(userId: string): number {
+  if (!karmaBalances.has(userId)) karmaBalances.set(userId, STARTING_KARMA);
+  return karmaBalances.get(userId)!;
+}
+
+function addKarma(userId: string, delta: number): void {
+  karmaBalances.set(userId, karmaOf(userId) + delta);
+}
+
 /** Switch the signed-in viewer (called by the auth store's mock login). */
-export function setViewer(u: User): void {
+function setViewer(u: User): void {
   registerUser(u);
   VIEWER_ID = u.id;
 }
@@ -238,7 +263,7 @@ const SEEDED_IDS = new Set<string>([ME.id, ...USERS.map((u) => u.id)]);
 
 /** Resolve a login email to a mock viewer. Seeded aliases impersonate that
  *  user; anything else is the default demo viewer "me". */
-export function resolveMockViewer(email: string): User {
+function resolveMockViewer(email: string): User {
   const local = (email.toLowerCase().split("@")[0] ?? "").trim();
   const asId = local.startsWith("u_") ? local : `u_${local}`;
   if (SEEDED_IDS.has(asId)) return USER_REGISTRY.get(asId) ?? ME;
@@ -285,13 +310,107 @@ function projectForHost(o: Order): Order {
   };
 }
 
+/** Stamp the per-viewer rating progress the server computes in
+ *  fn_rateable_count / fn_rated_count (migration 0027).
+ *
+ *  `reviewed` is deliberately NOT a shared flag. It used to be one column both
+ *  parties read, so whoever rated first flipped it and the other side's Rate
+ *  button vanished. Here each viewer gets their own answer, derived from the
+ *  ratings actually on file under their id. */
+function withViewerRating(o: Order): Order {
+  const owed = [
+    { id: o.counterpart.id, checkIn: o.checkIn.counterpart },
+    ...(o.checkIn.others ?? []).map((e) => ({ id: e.user.id, checkIn: e.checkIn })),
+  ].filter((m) => m.id !== VIEWER_ID && isPartyPresent(m.checkIn));
+  const rated = new Set(
+    mockRatings
+      .filter((r) => r.orderId === o.id && r.fromUserId === VIEWER_ID)
+      .map((r) => r.toUserId),
+  );
+  const myRatedUserIds = owed.filter((m) => rated.has(m.id)).map((m) => m.id);
+  const myRatedCount = myRatedUserIds.length;
+  return {
+    ...o,
+    rateableCount: owed.length,
+    myRatedCount,
+    myRatedUserIds,
+    // Zero owed (nobody checked in) is neither rated nor unrated — the client
+    // reads `rateableCount` to keep that case badge-free.
+    reviewed: owed.length > 0 && myRatedCount >= owed.length,
+  };
+}
+
 /** Project a stored order into the current viewer's frame, or null if it isn't
  *  visible to them. Participant sees it as-stored; post author sees the flip. */
 function orderForViewer(o: Order): Order | null {
-  if (selfIdOf(o) === VIEWER_ID) return o;
+  if (selfIdOf(o) === VIEWER_ID) return withViewerRating(o);
   const post = POSTS.find((p) => p.id === o.postId);
-  if (post && post.authorId === VIEWER_ID) return projectForHost(o);
+  if (post && post.authorId === VIEWER_ID) return withViewerRating(projectForHost(o));
   return null;
+}
+
+// ---- Friend graph (mirrors migration 0029) ----
+// Pairs are stored under a canonical `lo|hi` key so the relation is symmetric
+// by construction — the same reason the table has a `user_lo < user_hi` check.
+const friendPairs = new Set<string>();
+const friendSince = new Map<string, string>();
+/** Pending, directional. Settling a request removes it; there's no status. */
+const friendRequests: { from: string; to: string; at: string }[] = [];
+
+const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/** Did this person actually turn up to this activity? Orders are stored
+ *  taker-relative, so presence has to be looked for on three sides: the taker,
+ *  the host, and the group roster. */
+function presentOnPost(postId: string, userId: string): boolean {
+  return ORDERS.some((o) => {
+    if (o.postId !== postId || o.status !== "completed") return false;
+    if (selfIdOf(o) === userId) return isPartyPresent(o.checkIn.self);
+    if (hostIdOf(o) === userId) return isPartyPresent(o.checkIn.counterpart);
+    return (o.checkIn.others ?? []).some(
+      (e) => e.user.id === userId && isPartyPresent(e.checkIn),
+    );
+  });
+}
+
+/** The most recent activity both of them showed up for, or null if they've
+ *  never met. Doubles as the eligibility test and as the "from Baseball Game"
+ *  context line on the request. */
+function sharedPostId(a: string, b: string): string | null {
+  const hits = ORDERS.filter(
+    (o) => o.status === "completed" && presentOnPost(o.postId, a) && presentOnPost(o.postId, b),
+  );
+  hits.sort((x, y) => y.endAt.localeCompare(x.endAt));
+  return hits[0]?.postId ?? null;
+}
+
+function friendStateOf(userId: string): FriendState {
+  if (userId === VIEWER_ID) return "self";
+  if (friendPairs.has(pairKey(VIEWER_ID, userId))) return "friends";
+  if (friendRequests.some((r) => r.from === VIEWER_ID && r.to === userId)) return "outgoing";
+  if (friendRequests.some((r) => r.from === userId && r.to === VIEWER_ID)) return "incoming";
+  return sharedPostId(VIEWER_ID, userId) ? "eligible" : "locked";
+}
+
+function pushFriendNotification(
+  toUserId: string,
+  kind: "friend_request" | "friend_accepted",
+  postId: string,
+) {
+  NOTIFICATIONS.unshift({
+    id: `ntf_${Date.now()}_${kind}`,
+    userId: toUserId,
+    kind,
+    read: false,
+    createdAt: new Date().toISOString(),
+    actor: currentUser(),
+    postId,
+    postTitle: POSTS.find((p) => p.id === postId)?.title ?? "",
+    excerpt:
+      kind === "friend_request"
+        ? "Tap to accept and stay in touch"
+        : "You can message each other any time now",
+  });
 }
 
 // ---- Runtime chat state layered on top of the order-derived threads ----
@@ -347,7 +466,7 @@ function buildThreads(): ChatThread[] {
         title: o.postTitleSnapshot,
         members: [o.counterpart, ...others.map((e) => e.user)],
         lastMessage: seed?.lastMessage ?? "Tap to start the conversation",
-        lastMessageAt: seed?.lastMessageAt ?? o.startAt,
+        lastMessageAt: seed?.lastMessageAt,
         unread: seed?.unread ?? 0,
         linkedOrderIds: [o.id],
       });
@@ -363,7 +482,7 @@ function buildThreads(): ChatThread[] {
         id: seed?.id ?? `t_${cpId}`,
         counterpart: o.counterpart,
         lastMessage: seed?.lastMessage ?? "Tap to start the conversation",
-        lastMessageAt: seed?.lastMessageAt ?? o.startAt,
+        lastMessageAt: seed?.lastMessageAt,
         unread: seed?.unread ?? 0,
         linkedOrderIds: [o.id],
       });
@@ -379,6 +498,9 @@ function buildThreads(): ChatThread[] {
   const out: ChatThread[] = [];
   for (const t of byKey.values()) {
     if (deletedThreadIds.has(t.id)) continue;
+    // Marker only — a friend thread behaves exactly like any other. Group
+    // rooms never get it: a room is not a person.
+    if (!t.isGroup) t.isFriend = friendPairs.has(pairKey(VIEWER_ID, t.counterpart.id));
     const lm = lastMsgOverride.get(t.id);
     if (lm) {
       t.lastMessage = lm.text;
@@ -388,8 +510,13 @@ function buildThreads(): ChatThread[] {
     if (u != null) t.unread = u;
     out.push(t);
   }
-  // Newest conversation first.
-  out.sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
+  // Newest conversation first; threads nobody has written in yet sink to the
+  // bottom rather than floating to the top on a missing timestamp.
+  out.sort(
+    (a, b) =>
+      (b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0) -
+      (a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0),
+  );
   return out;
 }
 
@@ -518,6 +645,18 @@ function recomputeCheckInStatus(o: Order): void {
  * Also stamps the fee scaffold (spec 0.4 — rates are $0 in MVP but the
  * columns get populated so the settlement worker has somewhere to read).
  */
+/** Pay out a completed Karma order to `helperId`. Idempotent per order, because
+ *  both the manual "Mark done" CTA and the auto-complete sweep can reach the
+ *  same order and neither knows about the other. */
+const karmaPaidOrders = new Set<string>();
+function releaseKarma(o: Order, helperId: string): void {
+  if (karmaPaidOrders.has(o.id)) return;
+  const post = POSTS.find((p) => p.id === o.postId);
+  if (!post || post.priceMode !== "karma") return;
+  karmaPaidOrders.add(o.id);
+  addKarma(helperId, post.karmaPoints ?? BASE_KARMA_POINTS);
+}
+
 function finalizeOrder(o: Order): void {
   const selfThere = isPartyPresent(o.checkIn.self);
   const otherThere = isPartyPresent(o.checkIn.counterpart);
@@ -536,6 +675,10 @@ function finalizeOrder(o: Order): void {
     o.feeKind = undefined;
     // Phase 2: capture the authorization. Mock just flips the marker.
     if (o.paymentStatus === "authorized") o.paymentStatus = "captured";
+    // The Karma the author escrowed at post time now lands with the person who
+    // actually showed up. Only on a clean completion — a no-show earns nothing,
+    // which is the entire point of paying out here rather than on acceptance.
+    releaseKarma(o, ids.self);
   } else if (selfThere && !otherThere) {
     o.status = "no_show";
     o.noShowSide = "counterpart";
@@ -607,7 +750,25 @@ export const mockApi: HerebyApi = {
     const p = POSTS.find((x) => x.id === id);
     return wait(p ? withSeats(p) : null);
   },
+  async getPublicActivity(id) {
+    const p = POSTS.find((x) => x.id === id);
+    const author = p ? USERS.find((u) => u.id === p.authorId) : undefined;
+    if (!p || !author) return wait(null);
+    return wait({ post: withSeats(p), author });
+  },
+  async getKarmaBalance() {
+    return wait(karmaOf(VIEWER_ID));
+  },
   async createPost(input) {
+    // Karma posts are paid for up front. Charging at publish (rather than at
+    // completion) is what makes the balance a real constraint: you can't have
+    // ten open asks on a balance of one.
+    const cost = input.priceMode === "karma" ? (input.karmaPoints ?? BASE_KARMA_POINTS) : 0;
+    if (cost > 0 && karmaOf(input.authorId) < cost) {
+      throw new Error(
+        `Not enough Karma — this post costs ${cost} and you have ${karmaOf(input.authorId)}.`,
+      );
+    }
     const post: Post = {
       ...input,
       id: `p_${Date.now()}`,
@@ -616,6 +777,7 @@ export const mockApi: HerebyApi = {
       status: "open",
       pendingRounds: 0,
     };
+    if (cost > 0) addKarma(input.authorId, -cost);
     // Prepend so the newest post shows up first in discovery.
     POSTS.unshift(post);
     return wait(post);
@@ -653,9 +815,13 @@ export const mockApi: HerebyApi = {
     // Work against the live post row (the passed `post` may be a stale copy) so
     // status transitions stick.
     const livePost = POSTS.find((p) => p.id === post.id) ?? post;
-    // A closed post (author-cancelled or an abandoned no-response post) can't
-    // be taken.
-    if (livePost.status === "cancelled" || livePost.status === "completed") {
+    // A closed post (author-cancelled, abandoned no-response, or expired with
+    // nobody having joined) can't be taken.
+    if (
+      livePost.status === "cancelled" ||
+      livePost.status === "completed" ||
+      livePost.status === "expired"
+    ) {
       throw new Error("This post is closed.");
     }
     // Single-seat pending lock: while one taker awaits the author's decision,
@@ -721,24 +887,51 @@ export const mockApi: HerebyApi = {
     // Lock a single-seat post while the author decides. Group posts stay `open`
     // and keep filling seats up to their cap.
     if (post.seats === 1) livePost.status = "pending";
-    // Notify the post author (in-app). A 1-on-1 take is a REQUEST the author
-    // must accept/decline; a group join is already confirmed, so it's just an
-    // FYI that a seat filled. In production a parallel EMAIL goes out via a
-    // Supabase edge function; the mock only records the in-app notification.
-    NOTIFICATIONS.unshift({
-      id: `ntf_${Date.now()}`,
-      userId: livePost.authorId,
-      kind: "order_request",
-      read: false,
-      createdAt: order.placedAt,
-      actor: { id: takerUser.id, name: takerUser.name, avatarUrl: takerUser.avatarUrl },
-      postId: livePost.id,
-      postTitle: livePost.title,
-      orderId: order.id,
-      excerpt: isGroup
-        ? `${takerUser.name} joined your activity`
-        : `${takerUser.name} wants to join · tap to accept or decline`,
-    });
+    const actor = { id: takerUser.id, name: takerUser.name, avatarUrl: takerUser.avatarUrl };
+    if (isGroup) {
+      // GROUP join is already confirmed — no accept step, so we do NOT email the
+      // host with an order_request. Instead, once the seat that just filled makes
+      // the activity FULL, close it (`matched`) and send an in-app-only
+      // `group_full` notice to every participant (host + all joiners). Parity
+      // with migration 0018 place_order.
+      if (seatsTakenFor(livePost.id) >= livePost.seats && livePost.status === "open") {
+        livePost.status = "matched";
+        const participantIds = new Set<string>([livePost.authorId]);
+        ORDERS.filter((x) => x.postId === livePost.id && x.status !== "cancelled").forEach(
+          (x) => participantIds.add(selfIdOf(x)),
+        );
+        participantIds.forEach((uid) => {
+          NOTIFICATIONS.unshift({
+            id: `ntf_${Date.now()}_${uid}`,
+            userId: uid,
+            kind: "group_full",
+            read: false,
+            createdAt: order.placedAt,
+            actor,
+            postId: livePost.id,
+            postTitle: livePost.title,
+            orderId: order.id,
+            excerpt: `${livePost.title} is full — you're all set`,
+          });
+        });
+      }
+    } else {
+      // 1-on-1 take is a REQUEST the author must accept/decline. In production a
+      // parallel EMAIL goes out via the notify-order-request edge function; the
+      // mock only records the in-app notification.
+      NOTIFICATIONS.unshift({
+        id: `ntf_${Date.now()}`,
+        userId: livePost.authorId,
+        kind: "order_request",
+        read: false,
+        createdAt: order.placedAt,
+        actor,
+        postId: livePost.id,
+        postTitle: livePost.title,
+        orderId: order.id,
+        excerpt: `${takerUser.name} wants to join · tap to accept or decline`,
+      });
+    }
     return wait(order);
   },
   async acceptOrder(orderId) {
@@ -751,6 +944,25 @@ export const mockApi: HerebyApi = {
       o.status = "upcoming";
       const post = POSTS.find((p) => p.id === o.postId);
       if (post && post.seats === 1) post.status = "matched";
+      // Notify the taker their request was accepted. In production this fires a
+      // parallel EMAIL (order_accepted) via the edge function; the mock records
+      // the in-app notification. The actor is the post author.
+      const takerId = selfIdOf(o);
+      const author = USERS.find((u) => u.id === hostIdOf(o));
+      NOTIFICATIONS.unshift({
+        id: `ntf_${Date.now()}`,
+        userId: takerId,
+        kind: "order_accepted",
+        read: false,
+        createdAt: new Date().toISOString(),
+        actor: author
+          ? { id: author.id, name: author.name, avatarUrl: author.avatarUrl }
+          : { id: hostIdOf(o), name: "The host" },
+        postId: o.postId,
+        postTitle: post?.title ?? o.postTitleSnapshot,
+        orderId: o.id,
+        excerpt: `${author?.name ?? "The host"} accepted your request · you're confirmed`,
+      });
     }
     return wait(orderForViewer(o) ?? o);
   },
@@ -789,13 +1001,23 @@ export const mockApi: HerebyApi = {
     if (o.status === "upcoming") o.status = "checking_in";
     return wait(orderForViewer(o) ?? o);
   },
-  async resolveLocationCheckIn(orderId) {
+  async resolveLocationCheckIn(orderId, coord: LatLng | null) {
     const o = ORDERS.find((x) => x.id === orderId);
     if (!o) throw new Error("Order not found");
-    // Background GPS matched the viewer within ~100m of the venue → confirm
-    // their own presence (green button). Once present, they earn the right
-    // to manually check others in.
+    // The geofence decision lives here, NOT on the caller, mirroring the
+    // supabase RPC: the client only ever forwards its raw GPS fix.
+    const post = POSTS.find((p) => p.id === o.postId);
+    const meters =
+      coord && post ? distanceMiles(coord, post.location) * 1609.344 : Infinity;
     const side = viewerSide(o) ?? "self";
+    if (meters > CHECK_IN_RADIUS_METERS) {
+      // Too far. Roll the transient `locating` state back to `pending` so the
+      // button is tappable again; the caller notices by re-reading the order.
+      o.checkIn = { ...o.checkIn, [side]: { status: "pending" } };
+      return wait(orderForViewer(o) ?? o);
+    }
+    // Inside the fence → confirm their own presence (green button). Once
+    // present, they earn the right to manually check others in.
     o.checkIn = {
       ...o.checkIn,
       [side]: { status: "confirmed", method: "location" },
@@ -840,6 +1062,47 @@ export const mockApi: HerebyApi = {
     o.cancelReason = reason;
     stampCancelFee(o, by, reason);
     return wait(orderForViewer(o) ?? o);
+  },
+  async cancelPost(postId) {
+    const post = POSTS.find((p) => p.id === postId);
+    if (!post) throw new Error("Post not found");
+    // Author scraps the whole post. Cascade-cancel every live order (free, full
+    // refund) and notify each participant the activity is off, then close the
+    // post. Parity with migration 0018 cancel_post. In production a parallel
+    // EMAIL (post_cancelled) goes out per participant.
+    const now = new Date().toISOString();
+    const authorUser = USERS.find((u) => u.id === post.authorId);
+    const actor = {
+      id: post.authorId,
+      name: authorUser?.name ?? "The host",
+      ...(authorUser?.avatarUrl ? { avatarUrl: authorUser.avatarUrl } : {}),
+    };
+    ORDERS.filter((o) => o.postId === postId && o.status !== "cancelled").forEach((o) => {
+      o.status = "cancelled";
+      o.cancelledByUserId = post.authorId;
+      o.autoCancelled = false;
+      o.cancelReason = "other";
+      o.feeAmountCents = 0;
+      o.feeChargedToUserId = undefined;
+      o.feeKind = undefined;
+      o.refundIssued = true;
+      o.refundAmountCents = 0;
+      if (o.paymentStatus === "authorized") o.paymentStatus = "refunded";
+      NOTIFICATIONS.unshift({
+        id: `ntf_${Date.now()}_${o.id}`,
+        userId: selfIdOf(o),
+        kind: "post_cancelled",
+        read: false,
+        createdAt: now,
+        actor,
+        postId: post.id,
+        postTitle: post.title,
+        orderId: o.id,
+        excerpt: `${post.title} was cancelled by the host`,
+      });
+    });
+    post.status = "cancelled";
+    return wait(undefined);
   },
   async completeOrder(orderId) {
     const o = ORDERS.find((x) => x.id === orderId);
@@ -909,22 +1172,43 @@ export const mockApi: HerebyApi = {
     }
     // Expired orderless posts: an authored post whose agreed end time has
     // passed WITHOUT ever producing an order (nobody joined) auto-closes as
-    // `cancelled`, so the My-Post tab retires it from "active" into History.
+    // `expired`, so the My-Post tab retires it from "active" into History.
     // Posts that did produce an order are already represented by that order's
     // terminal state (completed / no_show / cancelled), so we leave them alone
     // to avoid double-counting.
     for (const p of POSTS) {
-      if (p.status === "cancelled" || p.status === "completed") continue;
+      if (p.status === "cancelled" || p.status === "completed" || p.status === "expired") continue;
       if (now < new Date(p.endAt).getTime()) continue;
       const hasAnyOrder = ORDERS.some((o) => o.postId === p.id);
-      if (!hasAnyOrder) p.status = "cancelled";
+      // Nobody ever joined and the end time passed → `expired` (not a deliberate
+      // cancel). Mirrors finalize_overdue_orders loop (c) in migration 0020.
+      if (!hasAnyOrder) p.status = "expired";
     }
     return wait(transitioned, 0);
   },
   async rateOrder(orderId, rating) {
-    mockRatings.push({ ...rating, orderId, createdAt: new Date().toISOString() });
+    const createdAt = new Date().toISOString();
+    mockRatings.push({ ...rating, orderId, createdAt });
+    // Rating completion is no longer stored on the order — `withViewerRating`
+    // derives it per viewer from mockRatings, so both parties keep their own
+    // answer instead of clobbering one shared flag.
     const order = ORDERS.find((o) => o.id === orderId);
-    if (order) order.reviewed = true;
+    // Being rated should be something you find out about, not something you
+    // stumble on. Mirrors the insert in apply_rating() (migration 0027).
+    NOTIFICATIONS.unshift({
+      id: `ntf_${Date.now()}_rating`,
+      userId: rating.toUserId,
+      kind: "rating_received",
+      read: false,
+      createdAt,
+      actor: USER_REGISTRY.get(rating.fromUserId) ?? currentUser(),
+      postId: order?.postId ?? "",
+      postTitle: order?.postTitleSnapshot ?? "",
+      orderId,
+      excerpt: rating.comment?.trim()
+        ? "Tap to read what they said"
+        : "Tap to see the score they left you",
+    });
     // Spec 0.7: update both aggregate scores. Mock only updates the
     // recipient if they're in USERS; the rater's `ratingGiven` is the
     // current viewer and lives in the auth store — the calling screen
@@ -935,6 +1219,14 @@ export const mockApi: HerebyApi = {
       recipient.rating =
         (recipient.rating * recipient.ratingCount + rating.stars) / newCount;
       recipient.ratingCount = newCount;
+    }
+    // Keep the rater's PUBLIC given-side aggregate in step too, so their
+    // /user/<id> page and the auth store don't disagree.
+    const rater = USER_REGISTRY.get(rating.fromUserId);
+    if (rater) {
+      const n = (rater.ratingGivenCount ?? 0) + 1;
+      rater.ratingGiven = ((rater.ratingGiven ?? 0) * (n - 1) + rating.stars) / n;
+      rater.ratingGivenCount = n;
     }
     return wait(undefined);
   },
@@ -951,7 +1243,7 @@ export const mockApi: HerebyApi = {
     return wait(MESSAGES[threadId] ?? []);
   },
   async openThreadWith({ withUserId, postId }) {
-    const counterpart = USERS.find((u) => u.id === withUserId);
+    const counterpart = USER_REGISTRY.get(withUserId) ?? USERS.find((u) => u.id === withUserId);
     if (!counterpart) throw new Error("User not found");
     const threadId = `t_${withUserId}`;
 
@@ -969,11 +1261,16 @@ export const mockApi: HerebyApi = {
     // "fully open" behaviour — on Discover the author is contacted via the
     // public note instead, so nobody can cold-DM / harass them. If the viewer
     // has no non-cancelled order with this counterpart, refuse.
+    //
+    // Friends (2026-08-01) are the one deliberate exception: you can only
+    // become friends with someone you already showed up with, so the gate has
+    // already been passed once — it just isn't an *open* order any more.
     void postId;
     const hasOrder = ORDERS.some(
       (o) => o.counterpart.id === withUserId && o.status !== "cancelled",
     );
-    if (!hasOrder) {
+    const isFriend = friendPairs.has(pairKey(VIEWER_ID, withUserId));
+    if (!hasOrder && !isFriend) {
       throw new Error("Chat unlocks once you've joined — leave a public note instead.");
     }
 
@@ -984,6 +1281,7 @@ export const mockApi: HerebyApi = {
       lastMessageAt: new Date().toISOString(),
       unread: 0,
       linkedOrderIds: [],
+      isFriend,
     };
     manualThreads.push(thread);
     return wait(thread);
@@ -1049,6 +1347,24 @@ export const mockApi: HerebyApi = {
     }
     o.lastNudgeAt = new Date().toISOString();
     o.lastNudgeFrom = "self";
+    // Land it in the receiver's inbox too — the banner alone is only seen if
+    // they happen to be on the order screen. On web the notification poll turns
+    // this into a browser popup. Mirrors ping_counterpart in migration 0026.
+    const post = POSTS.find((p) => p.id === o.postId);
+    const target = o.counterpart;
+    const me = USERS.find((u) => u.id === VIEWER_ID);
+    NOTIFICATIONS.unshift({
+      id: `ntf_${Date.now()}`,
+      userId: target.id,
+      kind: "nudge",
+      read: false,
+      createdAt: new Date().toISOString(),
+      actor: me ? { id: me.id, name: me.name, avatarUrl: me.avatarUrl } : { id: VIEWER_ID, name: "They" },
+      postId: o.postId,
+      postTitle: post?.title ?? o.postTitleSnapshot,
+      orderId: o.id,
+      excerpt: `${me?.name ?? "They"} is at ${post?.title ?? "the venue"} waiting for you · check in when you arrive`,
+    });
     return wait(orderForViewer(o) ?? o);
   },
   async listPublicNotes(postId) {
@@ -1161,6 +1477,135 @@ export const mockApi: HerebyApi = {
   async getUser(id) {
     return wait(USER_REGISTRY.get(id) ?? USERS.find((u) => u.id === id) ?? null);
   },
-};
+  async listRatings(userId, direction) {
+    // Same rule the server enforces in ratings_for_user: received is public,
+    // given is yours alone. Throwing here (rather than returning []) keeps the
+    // mock honest about what the real backend does.
+    if (direction === "given" && userId !== VIEWER_ID) {
+      throw new Error("You can only see the ratings you gave");
+    }
+    const rows = mockRatings.filter((r) =>
+      direction === "received" ? r.toUserId === userId : r.fromUserId === userId,
+    );
+    const entries = rows.map((r, i) => {
+      const order = ORDERS.find((o) => o.id === r.orderId);
+      const otherId = direction === "received" ? r.fromUserId : r.toUserId;
+      return {
+        id: `${r.orderId}_${r.fromUserId}_${r.toUserId}_${i}`,
+        stars: r.stars,
+        comment: r.comment,
+        createdAt: r.createdAt,
+        orderId: r.orderId,
+        postId: order?.postId,
+        postTitle: order?.postTitleSnapshot,
+        user: USER_REGISTRY.get(otherId) ?? ME,
+      };
+    });
+    entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return wait(entries);
+  },
 
-export { UCF_CENTER };
+  // ── friends ──────────────────────────────────────────────────────────────
+  async listFriends() {
+    const rows: Friend[] = [];
+    for (const key of friendPairs) {
+      const [lo, hi] = key.split("|");
+      if (lo !== VIEWER_ID && hi !== VIEWER_ID) continue;
+      const otherId = lo === VIEWER_ID ? hi : lo;
+      const user = USER_REGISTRY.get(otherId);
+      if (!user) continue;
+      rows.push({
+        user,
+        since: friendSince.get(key) ?? new Date().toISOString(),
+        threadId: buildThreads().find((t) => !t.isGroup && t.counterpart.id === otherId)?.id,
+      });
+    }
+    rows.sort((a, b) => a.user.name.localeCompare(b.user.name));
+    return wait(rows);
+  },
+  async listFriendRequests() {
+    const rows: FriendRequest[] = friendRequests
+      .filter((r) => r.to === VIEWER_ID)
+      .map((r) => {
+        const postId = sharedPostId(r.from, VIEWER_ID);
+        return {
+          user: USER_REGISTRY.get(r.from) ?? ME,
+          createdAt: r.at,
+          postTitle: POSTS.find((p) => p.id === postId)?.title ?? "",
+        };
+      });
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return wait(rows);
+  },
+  async getFriendState(userId) {
+    return wait(friendStateOf(userId));
+  },
+  async sendFriendRequest(userId) {
+    if (userId === VIEWER_ID) throw new Error("You cannot add yourself");
+    if (friendPairs.has(pairKey(VIEWER_ID, userId))) return wait<FriendState>("friends");
+    const postId = sharedPostId(VIEWER_ID, userId);
+    if (!postId) throw new Error("You can only add people you have shown up with");
+    // Their ask was already in flight — treat this tap as the accept rather
+    // than leaving two pending rows pointed at each other.
+    if (friendRequests.some((r) => r.from === userId && r.to === VIEWER_ID)) {
+      return this.acceptFriendRequest(userId);
+    }
+    friendRequests.push({ from: VIEWER_ID, to: userId, at: new Date().toISOString() });
+    pushFriendNotification(userId, "friend_request", postId);
+    return wait<FriendState>("outgoing");
+  },
+  async acceptFriendRequest(userId) {
+    const idx = friendRequests.findIndex((r) => r.from === userId && r.to === VIEWER_ID);
+    if (idx < 0) throw new Error("That friend request is no longer pending");
+    friendRequests.splice(idx, 1);
+    const key = pairKey(VIEWER_ID, userId);
+    friendPairs.add(key);
+    friendSince.set(key, new Date().toISOString());
+    const postId = sharedPostId(VIEWER_ID, userId);
+    if (postId) pushFriendNotification(userId, "friend_accepted", postId);
+    return wait<FriendState>("friends");
+  },
+  async declineFriendRequest(userId) {
+    // Also cancels your own outgoing ask, so one call backs out either side.
+    for (let i = friendRequests.length - 1; i >= 0; i--) {
+      const r = friendRequests[i];
+      if (
+        (r.from === userId && r.to === VIEWER_ID) ||
+        (r.from === VIEWER_ID && r.to === userId)
+      ) {
+        friendRequests.splice(i, 1);
+      }
+    }
+    return wait(friendStateOf(userId));
+  },
+  async removeFriend(userId) {
+    friendPairs.delete(pairKey(VIEWER_ID, userId));
+    friendSince.delete(pairKey(VIEWER_ID, userId));
+    return wait(friendStateOf(userId));
+  },
+  async shareToFriends(postId, friendIds) {
+    const post = POSTS.find((p) => p.id === postId);
+    const body = shareMessage(postId, post?.authorId === VIEWER_ID);
+    let sent = 0;
+    for (const friendId of friendIds) {
+      try {
+        const thread = await this.openThreadWith({ withUserId: friendId });
+        await this.sendMessage(thread.id, body);
+        sent++;
+      } catch {
+        // One unreachable friend shouldn't sink the rest of the send.
+      }
+    }
+    return sent;
+  },
+
+  // Push needs a real server to push FROM, so the mock only has to satisfy the
+  // interface. Enabling notifications in mock mode subscribes the browser and
+  // then nothing ever arrives, which is the honest outcome.
+  async savePushSubscription() {
+    return wait(undefined);
+  },
+  async deletePushSubscription() {
+    return wait(undefined);
+  },
+};

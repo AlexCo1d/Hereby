@@ -3,8 +3,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { Avatar } from "../common/Avatar";
 import { AvatarStack } from "../common/AvatarStack";
 import { KindCorner } from "./KindCorner";
+import { MoneyTag } from "./MoneyTag";
 import type { Post, User } from "../../services/types";
-import { moneyBadge, dayPrefix, isGroupPost, isPostIncoming } from "../../services/types";
+import { dayPrefix, isGroupPost, isPostIncoming } from "../../services/types";
 
 type Props = {
   post: Post;
@@ -23,7 +24,6 @@ function formatTime(iso: string) {
 // understand what the post is. Tags/badges/skill chips were removed to keep the
 // list as thin and scannable as possible — those details live in the detail view.
 export function ProviderCard({ post, author, onPress }: Props) {
-  const money = moneyBadge(post);
   const group = isGroupPost(post) && (post.participants?.length ?? 0) > 1;
   const members = post.participants ?? [author];
   // Already-agreed (not yet started) 1-on-1 posts read greyed + carry an
@@ -75,14 +75,8 @@ export function ProviderCard({ post, author, onPress }: Props) {
           </Text>
         </View>
       ) : (
-        <View
-          className="flex-row items-center rounded-full px-2 py-0.5 ml-2"
-          style={{ backgroundColor: money.color + "1F" }}
-        >
-          <Ionicons name={money.icon as any} size={12} color={money.color} />
-          <Text className="text-xs font-bold ml-1" style={{ color: money.color }}>
-            {money.label}
-          </Text>
+        <View className="ml-2">
+          <MoneyTag post={post} />
         </View>
       )}
     </Pressable>

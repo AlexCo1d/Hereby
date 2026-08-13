@@ -1,4 +1,4 @@
--- Hereby Phase 2 schema — mirrors services/types.ts and API_CONTRACT.md.
+-- Hereby core schema — mirrors services/types.ts and the HerebyApi boundary.
 -- Money is integer cents. Timestamps are timestamptz. Viewer-relative fields
 -- (counterpart, is_my_post, check-in self/counterpart, no_show_side) are
 -- resolved by the orders_for_viewer view, never stored.

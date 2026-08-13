@@ -10,22 +10,40 @@
 // Backend interface is fully wired through the api/mock layer, so when
 // Supabase comes in we only swap the impl.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, ScrollView, Pressable, Alert, Modal, Platform, TextInput, Linking } from "react-native";
+import {
+  View,
+  Text,
+  ScrollView,
+  Pressable,
+  Alert,
+  Modal,
+  Platform,
+  Share,
+  TextInput,
+  Linking,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
+import { AddToCalendarButton } from "../../components/common/AddToCalendarButton";
 import { Avatar } from "../../components/common/Avatar";
 import { AvatarStack } from "../../components/common/AvatarStack";
 import { Button } from "../../components/common/Button";
 import { Stars } from "../../components/common/Stars";
+import { Toast } from "../../components/common/Toast";
 import { CheckInCard } from "../../components/post/CheckInCard";
 import { RatingModal } from "../../components/post/RatingModal";
 import { OSMMap } from "../../components/map/OSMMap";
 
 import { api } from "../../services/api";
+import { goBack } from "../../services/nav";
+import { getOneFix, GeoError } from "../../services/geo";
+import { ensureWebNotifyPermission } from "../../services/webNotify";
+import { activityUrl } from "../../services/share";
 import {
   canStillAppeal,
+  CHECK_IN_RADIUS_METERS,
   everyonePresent,
   groupAverageRating,
   groupMemberLabel,
@@ -97,13 +115,29 @@ export default function OrderDetailScreen() {
   const myId = useAuth((s) => s.user?.id ?? "");
 
   const [order, setOrder] = useState<Order | null>(null);
+  // Distinguishes "still fetching" from "fetched, but nothing came back" so a
+  // null order (RLS hides orders you're not part of, or it was deleted) shows a
+  // real message instead of a permanent "Loading…".
+  const [loaded, setLoaded] = useState(false);
   // The order carries no location itself; we fetch the underlying Post to show
   // the agreed check-in spot (map + street address + navigation jump).
   const [post, setPost] = useState<Post | null>(null);
   const [copied, setCopied] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
+  const [copyFailedToken, setCopyFailedToken] = useState(0);
+  // Why the last location check-in didn't take (too far, permission refused,
+  // no fix). Shown inline under the check-in buttons; cleared on the next tap.
+  const [checkInError, setCheckInError] = useState<string | null>(null);
+  // Rating walks the roster one person at a time. -1 = closed; otherwise the
+  // index into `ratableTargets`. A group rates everybody who showed up, not
+  // just the host, so one weak teammate can't hide behind a good organiser.
+  const [ratingIndex, setRatingIndex] = useState(-1);
   const [pinging, setPinging] = useState(false);
   const [recentlyPinged, setRecentlyPinged] = useState(false);
+  /** Feedback for the "Remind them" button — sent, or why it didn't send. */
+  const [pingToast, setPingToast] = useState<{ token: number; message: string }>({
+    token: 0,
+    message: "",
+  });
   const [responding, setResponding] = useState(false);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState("");
@@ -125,6 +159,7 @@ export default function OrderDetailScreen() {
     await api.sweepAutoComplete();
     const o = await api.getOrder(id);
     setOrder(o);
+    setLoaded(true);
     // Fetch the Post lazily for its location; a missing/deleted post simply
     // hides the location section rather than blocking the order view.
     if (o) {
@@ -191,6 +226,29 @@ export default function OrderDetailScreen() {
     [order],
   );
   const isGroup = (order?.checkIn.others?.length ?? 0) > 0;
+  // Who the viewer STILL has to rate: everyone on the roster who actually showed
+  // up, minus anyone they've already rated. No-shows are deliberately excluded —
+  // they're already penalised by the no-show flow, and a star rating for someone
+  // you never met is noise.
+  //
+  // Subtracting `myRatedUserIds` matters for groups: closing the walk-through
+  // halfway and reopening it used to restart at person 1 and re-submit a rating
+  // that already exists, which the (order, from, to) unique index rejects.
+  const ratableTargets = useMemo(() => {
+    const done = new Set(order?.myRatedUserIds ?? []);
+    return otherMembers
+      .filter((m) => isPartyPresent(m.checkIn) && !done.has(m.user.id))
+      .map((m) => m.user);
+  }, [otherMembers, order?.myRatedUserIds]);
+  /** Names behind the "you rated …" confirmation. Falls back to a count once
+   *  the list gets long enough to wrap. */
+  const ratedNames = useMemo(() => {
+    const done = new Set(order?.myRatedUserIds ?? []);
+    const names = otherMembers.filter((m) => done.has(m.user.id)).map((m) => m.user.name);
+    if (names.length === 0) return "everyone";
+    if (names.length > 2) return `all ${names.length} of them`;
+    return names.join(" and ");
+  }, [otherMembers, order?.myRatedUserIds]);
   // Author-first display roster (host + group participants) for the multi-
   // avatar / multi-name header. Excludes the viewer; `rosterSize` counts them.
   const groupUsers = useMemo(() => otherMembers.map((m) => m.user), [otherMembers]);
@@ -214,8 +272,37 @@ export default function OrderDetailScreen() {
   if (!order) {
     return (
       <SafeAreaView className="flex-1 bg-surface" edges={["top"]}>
-        <Header onBack={() => router.back()} title="Order" />
-        <Text className="text-ink-muted text-center mt-12">Loading…</Text>
+        <Header onBack={() => goBack()} title="Order" />
+        {loaded ? (
+          <View className="flex-1 items-center justify-center px-8">
+            <View
+              style={{
+                width: 64,
+                height: 64,
+                borderRadius: 32,
+                backgroundColor: colors.surfaceSoft,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Ionicons name="lock-closed-outline" size={28} color={colors.inkMuted} />
+            </View>
+            <Text className="text-base font-bold text-ink mt-4">Order unavailable</Text>
+            <Text className="text-xs text-ink-muted mt-1.5 text-center leading-4">
+              This order doesn&apos;t exist, or it isn&apos;t linked to your account. Make sure
+              you&apos;re signed in with the account it belongs to.
+            </Text>
+            <Pressable
+              onPress={() => goBack()}
+              className="mt-5 px-4 py-2 rounded-full"
+              style={{ backgroundColor: colors.brand }}
+            >
+              <Text className="text-sm font-bold text-white">Back to home</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <Text className="text-ink-muted text-center mt-12">Loading…</Text>
+        )}
       </SafeAreaView>
     );
   }
@@ -264,20 +351,51 @@ export default function OrderDetailScreen() {
     ]);
   };
 
-  // Location check-in: tap → button turns orange ("locating") while the
-  // device matches GPS against the venue in the background → on a match
-  // (~100m) it auto-confirms and turns green. Once present, the viewer can
+  // Location check-in: tap → button turns orange ("locating") while the device
+  // takes a GPS fix → the fix goes to the server, which measures the distance
+  // to the venue and confirms (green) or rejects. Once present, the viewer can
   // manually check others in.
-  const onLocationCheckIn = async () => {
+  //
+  // NOT async, and `getOneFix()` runs before any await: on web the browser only
+  // honours a geolocation request issued synchronously from the tap. Starting
+  // with `await api.startLocationCheckIn(...)` would leave the gesture and the
+  // permission prompt would never appear on iOS Safari.
+  const onLocationCheckIn = () => {
     if (terminal || checkInLocked) return;
     if (order.checkIn.self.status !== "pending") return; // already locating/done
-    const locating = await api.startLocationCheckIn(order.id);
-    setOrder({ ...locating });
-    // Simulate the background GPS geofence resolving after a short delay.
-    setTimeout(async () => {
-      const done = await api.resolveLocationCheckIn(order.id);
-      setOrder({ ...done });
-    }, 1600);
+    const orderId = order.id;
+    setCheckInError(null);
+    const fix = getOneFix();
+    // Flip to `locating` in parallel with the fix so the button reacts at once.
+    api.startLocationCheckIn(orderId).then((locating) => {
+      // Don't clobber a fix that already came back and confirmed us.
+      setOrder((cur) => (cur && cur.checkIn.self.status === "pending" ? { ...locating } : cur));
+    });
+    fix
+      .then(async (coord) => {
+        const next = await api.resolveLocationCheckIn(orderId, coord);
+        setOrder({ ...next });
+        // The server resets us to `pending` when we're outside the fence rather
+        // than throwing, so "too far" is detected by reading the result back.
+        if (next.checkIn.self.status === "pending") {
+          setCheckInError(
+            `You're not at the venue yet — get within ${CHECK_IN_RADIUS_METERS} m and tap again.`,
+          );
+        }
+      })
+      .catch(async (e: unknown) => {
+        const code = e instanceof GeoError ? e.code : null;
+        setCheckInError(
+          code === "unsupported"
+            ? "This browser can't share your location. Ask someone who's here to check you in manually."
+            : code === "denied"
+              ? "Allow location access, then tap again. Or ask someone who's here to check you in manually."
+              : "Couldn't get a location fix. Move outside if you can, then tap again.",
+        );
+        // No fix to send, so hand over `null` — that's how the server is told to
+        // release the orange `locating` state and make the button tappable again.
+        setOrder({ ...(await api.resolveLocationCheckIn(orderId, null)) });
+      });
   };
 
   // Manual check-in: vouch for a roster member who hasn't arrived. Second
@@ -320,6 +438,30 @@ export default function OrderDetailScreen() {
     );
   };
 
+  // Author scraps the whole post (spec 0.4 lifecycle): cascade-cancels every
+  // live order (free, full refund) and notifies each participant. Distinct from
+  // `onCancel`, which cancels only the viewer's own order. Free at any time —
+  // the fee only ever falls on a *participant* who bails, never the host.
+  const onCancelPost = () => {
+    if (!order) return;
+    const commit = async () => {
+      await api.cancelPost(order.postId);
+      const next = await api.getOrder(order.id);
+      if (next) setOrder({ ...next });
+      else load();
+    };
+    const message =
+      "This cancels the whole activity for everyone who joined. They'll be notified and fully refunded — no fee to you. This can't be undone.";
+    if (typeof window !== "undefined") {
+      if (window.confirm(message)) commit();
+      return;
+    }
+    Alert.alert("Cancel this activity?", message, [
+      { text: "Keep it", style: "cancel" },
+      { text: "Cancel activity", style: "destructive", onPress: commit },
+    ]);
+  };
+
   const onSubmitDispute = async () => {
     if (!order) return;
     if (!disputeReason.trim()) {
@@ -350,16 +492,29 @@ export default function OrderDetailScreen() {
   };
   const onPingCounterpart = async () => {
     if (!order) return;
+    // This press is a user gesture, which is the only context a browser will
+    // accept a permission request in. Asking here also means the person most
+    // likely to be pinged BACK (the other party, on their own order screen) has
+    // usually granted it by the time it matters.
+    void ensureWebNotifyPermission();
     setPinging(true);
     try {
       const next = await api.pingCounterpart(order.id);
       setOrder({ ...next });
       setRecentlyPinged(true);
+      // Until now this button gave no feedback at all beyond the label swap.
+      setPingToast({
+        token: Date.now(),
+        message: `Nudged ${order.counterpart.name} — it's in their notifications now.`,
+      });
       // Reset the cool-down hint after the 5-min throttle window. This is
       // purely UX — the server is the source of truth for the throttle.
       setTimeout(() => setRecentlyPinged(false), 5 * 60 * 1000);
     } catch (e: any) {
-      Alert.alert("Couldn't send", e?.message ?? "Try again in a moment.");
+      // Alert.alert is a no-op on react-native-web, so the throttle message
+      // ("try again in a few minutes") would otherwise vanish on the platform
+      // this button is mostly used from.
+      setPingToast({ token: Date.now(), message: e?.message ?? "Couldn't send — try again." });
     } finally {
       setPinging(false);
     }
@@ -420,26 +575,62 @@ export default function OrderDetailScreen() {
         ? `${post.location.lat.toFixed(5)}, ${post.location.lng.toFixed(5)}`
         : "";
 
-  // Copy the address to the clipboard. Web-first (navigator.clipboard);
-  // native falls back to an alert so the text is at least visible to copy.
+  // Copy the address to the clipboard.
+  //   • `navigator.clipboard` is the happy path but it's unavailable outside a
+  //     secure context and can be blocked by permissions policy — in an iframe
+  //     (our own preview included) it rejects, which used to leave the button
+  //     doing nothing at all.
+  //   • The hidden-textarea + execCommand("copy") route still works there.
+  //   • If both fail, a toast points at the address already rendered above.
   const copyAddress = async () => {
     if (!addressText) return;
-    try {
-      if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(addressText);
-      } else {
-        Alert.alert("Address", addressText);
+    let ok = false;
+    if (Platform.OS === "web") {
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard) {
+          await navigator.clipboard.writeText(addressText);
+          ok = true;
+        }
+      } catch {
+        ok = false;
       }
+      if (!ok && typeof document !== "undefined") {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = addressText;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch {
+          ok = false;
+        }
+      }
+    } else {
+      try {
+        await Share.share({ message: addressText });
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      Alert.alert("Address", addressText);
+    } else {
+      // A toast, never window.alert/Alert.alert: the former freezes the whole
+      // page until dismissed, the latter is a silent no-op on web. The address
+      // is already on screen right above the button, so just say so.
+      setCopyFailedToken((t) => t + 1);
     }
   };
 
   return (
     <SafeAreaView className="flex-1 bg-surface" edges={["top", "bottom"]}>
-      <Header onBack={() => router.back()} title="Order" onChat={onChat} />
+      <Header onBack={() => goBack()} title="Order" onChat={onChat} />
 
       <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: 32 }}>
         {/* Header card */}
@@ -474,7 +665,7 @@ export default function OrderDetailScreen() {
             </View>
           ) : (
             <View className="flex-row items-center">
-              <Avatar uri={order.counterpart.avatarUrl} size={56} />
+              <Avatar uri={order.counterpart.avatarUrl} size={56} userId={order.counterpart.id} />
               <View className="flex-1 ml-3">
                 <View className="flex-row items-center justify-between">
                   <Text className="text-base font-bold text-ink">{order.counterpart.name}</Text>
@@ -497,6 +688,17 @@ export default function OrderDetailScreen() {
               {fmtDateRange(order.startAt, order.endAt)}
             </Text>
           </View>
+          {/* A confirmed order is the one thing here worth a calendar entry.
+              Phone-only, and only while it's still ahead of us. */}
+          <AddToCalendarButton
+            event={{
+              title: order.postTitleSnapshot,
+              location: post?.locationName,
+              startAt: order.startAt,
+              endAt: order.endAt,
+              url: activityUrl(order.postId),
+            }}
+          />
         </View>
 
         {/* Where — the agreed check-in spot. A mini-map anchors the pin, the
@@ -505,7 +707,7 @@ export default function OrderDetailScreen() {
             couldn't be loaded. */}
         {post ? (
           <View className="mx-4 mt-4 bg-surface rounded-2xl border border-ink-line overflow-hidden">
-            <View style={{ height: 150 }} pointerEvents="none">
+            <View style={{ height: 200, overflow: "hidden" }} pointerEvents="none">
               <OSMMap
                 center={post.location}
                 spanDeg={0.01}
@@ -573,7 +775,7 @@ export default function OrderDetailScreen() {
             </View>
             <Text className="text-xs text-ink-muted leading-4 mb-3">
               {order.isMyPost
-                ? "Accept to confirm the booking — it'll move to Upcoming and check-in opens 15 minutes before the start time."
+                ? "Accept to confirm the booking — it'll move to Upcoming and check-in opens 30 minutes before the start time."
                 : `Waiting for ${order.counterpart.name} to accept your request. We'll notify you the moment they do.`}
             </Text>
             <View className="flex-row" style={{ gap: 10 }}>
@@ -624,7 +826,7 @@ export default function OrderDetailScreen() {
             >
               <Ionicons name="lock-closed-outline" size={16} color={colors.accentBlue} />
               <Text className="text-xs text-ink ml-2 flex-1">
-                Check-in opens 15 min before start —{" "}
+                Check-in opens 30 min before start —{" "}
                 <Text className="font-bold" style={{ color: colors.accentBlue }}>
                   in {formatCountdown(checkInWait)}
                 </Text>
@@ -663,6 +865,21 @@ export default function OrderDetailScreen() {
             />
           </View>
 
+          {/* Why the last location tap didn't stick. Inline rather than a toast
+              because it's actionable ("walk closer", "allow permission") and
+              should stay on screen while the user acts on it. */}
+          {checkInError ? (
+            <View className="flex-row items-start mt-2.5 px-3 py-2.5 rounded-xl bg-surface-soft">
+              <Ionicons
+                name="alert-circle-outline"
+                size={15}
+                color={colors.inkMuted}
+                style={{ marginTop: 1 }}
+              />
+              <Text className="text-xs text-ink-muted ml-2 flex-1 leading-4">{checkInError}</Text>
+            </View>
+          ) : null}
+
           {/* Roster presence. For a group we list every member; for 1-on-1
               we show a single line about the counterpart. The absent side
               can't fake their presence from this screen. */}
@@ -681,7 +898,7 @@ export default function OrderDetailScreen() {
                       backgroundColor: present ? "rgba(62,194,143,0.08)" : colors.surface,
                     }}
                   >
-                    <Avatar uri={m.user.avatarUrl} size={26} />
+                    <Avatar uri={m.user.avatarUrl} size={26} userId={m.user.id} />
                     <Text className="text-sm text-ink ml-2 flex-1" numberOfLines={1}>
                       {m.user.name}
                     </Text>
@@ -853,43 +1070,83 @@ export default function OrderDetailScreen() {
         {/* Actions */}
         <View className="mx-4 mt-6" style={{ gap: 10 }}>
           {!terminal && !isPending && !pastEnd ? (
-            <Button label="Cancel order" variant="secondary" onPress={onCancel} />
+            order.isMyPost ? (
+              // The host cancels the ENTIRE activity (cascade to all joiners),
+              // not just one seat — so a different label + handler.
+              <Button label="Cancel activity" variant="secondary" onPress={onCancelPost} />
+            ) : (
+              <Button label="Cancel order" variant="secondary" onPress={onCancel} />
+            )
           ) : null}
           {!terminal && pastEnd ? (
             <Button label="Mark as done" variant="primary" onPress={onMarkDone} />
           ) : null}
-          {order.status === "completed" && !order.reviewed ? (
+          {order.status === "completed" && !order.reviewed && ratableTargets.length > 0 ? (
             <Button
-              label="Rate this session"
+              label={
+                ratableTargets.length > 1
+                  ? `Rate the ${ratableTargets.length} people who came`
+                  : "Rate this session"
+              }
               variant="primary"
-              onPress={() => setReviewing(true)}
+              onPress={() => setRatingIndex(0)}
             />
           ) : null}
+          {/* Your own rating state only. The other side carries theirs
+              separately, so this never means "nobody can rate any more". */}
           {order.status === "completed" && order.reviewed ? (
-            <View className="items-center py-2">
-              <Text className="text-xs text-ink-muted">Already rated · thanks!</Text>
+            <View className="flex-row items-center justify-center py-2">
+              <Ionicons name="checkmark-circle" size={14} color="#2E9A4E" />
+              <Text className="text-xs ml-1.5" style={{ color: "#2E9A4E" }}>
+                You rated {ratedNames} · thanks!
+              </Text>
             </View>
           ) : null}
         </View>
       </ScrollView>
 
-      <RatingModal
-        visible={reviewing}
-        title={`Rate your ${order.postTitleSnapshot} buddy`}
-        onClose={() => setReviewing(false)}
-        onSubmit={async (stars, comment) => {
-          await api.rateOrder(order.id, {
-            fromUserId: myId,
-            toUserId: order.counterpart.id,
-            stars,
-            comment,
-          });
-          // Spec 0.7: rater's own public "ratingGiven" aggregate updates too.
-          useAuth.getState().recordRatingGiven(stars);
-          setReviewing(false);
-          load();
-        }}
+      <Toast
+        message="Couldn't copy — the address is shown above"
+        icon="information-circle"
+        token={copyFailedToken}
+        onHide={() => setCopyFailedToken(0)}
       />
+
+      <Toast
+        message={pingToast.message}
+        icon="notifications"
+        token={pingToast.token}
+        durationMs={2600}
+        onHide={() => setPingToast({ token: 0, message: "" })}
+      />
+
+      {/* One pass per person who showed up. Keyed on the target so the stars
+          and comment reset between people instead of carrying over. */}
+      {ratingIndex >= 0 && ratingIndex < ratableTargets.length ? (
+        <RatingModal
+          key={ratableTargets[ratingIndex].id}
+          visible
+          title={
+            ratableTargets.length > 1
+              ? `Rate ${ratableTargets[ratingIndex].name} (${ratingIndex + 1}/${ratableTargets.length})`
+              : `Rate your ${order.postTitleSnapshot} buddy`
+          }
+          onClose={() => setRatingIndex(-1)}
+          onSubmit={async (stars, comment) => {
+            await api.rateOrder(order.id, {
+              fromUserId: myId,
+              toUserId: ratableTargets[ratingIndex].id,
+              stars,
+              comment,
+            });
+            // Spec 0.7: rater's own public "ratingGiven" aggregate updates too.
+            useAuth.getState().recordRatingGiven(stars);
+            const next = ratingIndex + 1;
+            setRatingIndex(next < ratableTargets.length ? next : -1);
+            if (next >= ratableTargets.length) load();
+          }}
+        />
+      ) : null}
 
       {/* Dispute modal — spec 0.6. Production also lets the user attach a
           photo / witness statement; MVP collects free-text only. */}

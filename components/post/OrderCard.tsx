@@ -6,7 +6,7 @@ import { Avatar } from "../common/Avatar";
 import { AvatarStack } from "../common/AvatarStack";
 import { colors } from "../../constants/theme";
 import type { Order, OrderStatus, User } from "../../services/types";
-import { isCheckInOpen, isRateable, rosterSize } from "../../services/types";
+import { isCheckInOpen, isRateable, isRated, rosterSize } from "../../services/types";
 
 /** Check-in window: 15 min before start through end. While inside this
  *  window the My Orders list should prompt the user with "Check in now". */
@@ -46,6 +46,7 @@ function fmtDateRange(start: string, end: string) {
 export function OrderCard({ order, selfUser, onScheduleAgain, onReview }: Props) {
   const isCompleted = order.status === "completed";
   const unrated = isRateable(order);
+  const rated = isRated(order);
   // "Check in now" prompt: only for active orders inside the check-in window.
   const showCheckInPrompt =
     (order.status === "upcoming" || order.status === "checking_in") &&
@@ -94,16 +95,28 @@ export function OrderCard({ order, selfUser, onScheduleAgain, onReview }: Props)
     >
       {leading}
       <View className="flex-1 ml-3">
-        {/* Unrated marker — top-left flag on finished sessions that still need
-            a rating, so History surfaces them first. */}
-        {unrated ? (
+        {/* Rating flag — top-left on finished sessions. Orange UNRATED still
+            needs your stars (History sorts these first); green RATED confirms
+            you're done. Both are per-viewer, so the other party rating first
+            no longer changes what you see here. An order where nobody showed
+            up gets neither. */}
+        {unrated || rated ? (
           <View
             className="flex-row items-center self-start mb-1 px-2 py-0.5 rounded-full"
-            style={{ backgroundColor: "rgba(255,107,53,0.14)" }}
+            style={{
+              backgroundColor: unrated ? "rgba(255,107,53,0.14)" : "rgba(52,168,83,0.14)",
+            }}
           >
-            <Ionicons name="star" size={10} color={colors.brand} />
-            <Text className="text-[10px] font-bold ml-1" style={{ color: colors.brand, letterSpacing: 0.3 }}>
-              UNRATED
+            <Ionicons
+              name={unrated ? "star" : "checkmark-circle"}
+              size={10}
+              color={unrated ? colors.brand : "#2E9A4E"}
+            />
+            <Text
+              className="text-[10px] font-bold ml-1"
+              style={{ color: unrated ? colors.brand : "#2E9A4E", letterSpacing: 0.3 }}
+            >
+              {unrated ? "UNRATED" : "RATED"}
             </Text>
           </View>
         ) : null}

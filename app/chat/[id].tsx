@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { View, Text, ScrollView, TextInput, Pressable, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useLocalSearchParams, router } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 
 import { Avatar } from "../../components/common/Avatar";
 import { api } from "../../services/api";
+import { goBack } from "../../services/nav";
 import type { ChatThread, Message } from "../../services/types";
 import { useAuth } from "../../stores/auth";
 import { colors } from "../../constants/theme";
@@ -95,7 +96,7 @@ export default function ChatThreadScreen() {
     return (
       <SafeAreaView className="flex-1 bg-surface" edges={["top", "bottom"]}>
         <View className="px-3 pt-2 pb-2 flex-row items-center border-b border-ink-line">
-          <Pressable onPress={() => router.back()} className="p-1">
+          <Pressable onPress={() => goBack()} className="p-1">
             <Ionicons name="chevron-back" size={24} color={colors.ink} />
           </Pressable>
           <Text className="text-base font-bold text-ink ml-2">Chat</Text>
@@ -126,7 +127,7 @@ export default function ChatThreadScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface" edges={["top"]}>
       <View className="px-3 pt-2 pb-2 flex-row items-center border-b border-ink-line">
-        <Pressable onPress={() => router.back()} className="p-1">
+        <Pressable onPress={() => goBack()} className="p-1">
           <Ionicons name="chevron-back" size={24} color={colors.ink} />
         </Pressable>
         {thread ? (
@@ -145,7 +146,7 @@ export default function ChatThreadScreen() {
                       borderRadius: 18,
                     }}
                   >
-                    <Avatar uri={u.avatarUrl} size={32} />
+                    <Avatar uri={u.avatarUrl} size={32} userId={u.id} />
                   </View>
                 ))}
               </View>
@@ -160,7 +161,11 @@ export default function ChatThreadScreen() {
             </>
           ) : (
             <>
-              <Avatar uri={thread.counterpart.avatarUrl} size={36} />
+              <Avatar
+                uri={thread.counterpart.avatarUrl}
+                size={36}
+                userId={thread.counterpart.id}
+              />
               <Text className="text-base font-bold text-ink ml-2">{thread.counterpart.name}</Text>
             </>
           )
@@ -183,7 +188,7 @@ export default function ChatThreadScreen() {
               >
                 {sender ? (
                   <View style={{ marginRight: 6, alignSelf: "flex-end" }}>
-                    <Avatar uri={sender.avatarUrl} size={24} />
+                    <Avatar uri={sender.avatarUrl} size={24} userId={sender.id} />
                   </View>
                 ) : null}
                 <View style={{ flexShrink: 1 }}>

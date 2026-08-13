@@ -24,6 +24,27 @@ if (typeof document !== "undefined") {
     link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
     document.head.appendChild(link);
   }
+  // Keyframes for the "you are here" dot. Leaflet markers are raw DOM, so the
+  // animation has to be real CSS — RN's Animated can't reach inside a DivIcon.
+  const kf = "hereby-me-dot-css";
+  if (!document.getElementById(kf)) {
+    const style = document.createElement("style");
+    style.id = kf;
+    style.textContent = `
+@keyframes hereby-me-halo {
+  0%   { transform: scale(0.4); opacity: 0.55; }
+  70%  { opacity: 0; }
+  100% { transform: scale(1);   opacity: 0; }
+}
+@keyframes hereby-me-core {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.14); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hereby-me-halo, .hereby-me-core { animation: none !important; }
+}`;
+    document.head.appendChild(style);
+  }
 }
 
 // Fallback viewport short-side (px) used before onLayout reports the real size.
@@ -52,6 +73,23 @@ function singlePinHtml(m: MapMarkerSpec): string {
   const emoji = m.emoji ? escapeHtml(m.emoji) : "";
   return `
     <div style="width:32px;height:32px;border-radius:16px;background:${color};border:2px solid #fff;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 1px 4px rgba(0,0,0,0.3)">${emoji}</div>`;
+}
+
+/** On-screen size of the "you are here" marker box. The halo animates out to
+ *  fill it, so the box has to be as wide as the halo's largest frame. */
+const ME_BOX = 46;
+
+/** DivIcon HTML for the viewer's own position: a bright core that breathes,
+ *  inside a halo that keeps rippling outwards. Deliberately louder than a post
+ *  pin — it's the one marker you look for while walking. */
+function mePinHtml(): string {
+  const c = colors.accentBlue;
+  return `
+    <div style="width:${ME_BOX}px;height:${ME_BOX}px;position:relative;pointer-events:none">
+      <div class="hereby-me-halo" style="position:absolute;inset:0;border-radius:50%;background:${c};animation:hereby-me-halo 2.2s cubic-bezier(0.2,0.6,0.35,1) infinite"></div>
+      <div style="position:absolute;inset:${(ME_BOX - 26) / 2}px;border-radius:50%;background:${c};opacity:0.22"></div>
+      <div class="hereby-me-core" style="position:absolute;inset:${(ME_BOX - 16) / 2}px;border-radius:50%;background:${c};border:3px solid #fff;box-sizing:border-box;box-shadow:0 1px 5px rgba(0,0,0,0.4);animation:hereby-me-core 2.2s ease-in-out infinite"></div>
+    </div>`;
 }
 
 /** DivIcon HTML for a cluster: a round count bubble sized by member count. */
@@ -99,6 +137,11 @@ export function OSMMap(props: OSMMapProps) {
   const LRef = useRef<typeof import("leaflet") | null>(null);
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
   const resizeObsRef = useRef<ResizeObserver | null>(null);
+  // Focus-session bookkeeping: when a post detail opens we remember where the
+  // viewer was looking, so closing it restores that pan/zoom rather than
+  // snapping back to the default radius view.
+  const prevFocusedRef = useRef(false);
+  const savedViewRef = useRef<{ lat: number; lng: number; zoom: number } | null>(null);
   const [dims, setDims] = useState({ w: 0, h: 0 });
   // Latest props read by imperative handlers without re-subscribing.
   const propsRef = useRef(props);
@@ -130,7 +173,27 @@ export function OSMMap(props: OSMMapProps) {
       }).addTo(overlays);
     }
 
-    const clusters = clusterMarkers(map, p.markers ?? []);
+    // The viewer's own position is drawn on its own — never clustered, never
+    // tappable — so it can't merge into a count bubble or swallow a pin tap.
+    const all = p.markers ?? [];
+    for (const m of all) {
+      if (m.variant !== "me") continue;
+      L.marker([m.coordinate.lat, m.coordinate.lng], {
+        icon: L.divIcon({
+          html: mePinHtml(),
+          className: "",
+          iconSize: [ME_BOX, ME_BOX],
+          iconAnchor: [ME_BOX / 2, ME_BOX / 2],
+        }),
+        interactive: false,
+        keyboard: false,
+      }).addTo(overlays);
+    }
+
+    const clusters = clusterMarkers(
+      map,
+      all.filter((m) => m.variant !== "me"),
+    );
     for (const c of clusters) {
       if (c.members.length === 1) {
         const m = c.members[0];
@@ -259,13 +322,41 @@ export function OSMMap(props: OSMMapProps) {
     if (!map) return;
     map.invalidateSize();
     const p = propsRef.current;
-    if (fixedMode) {
-      const z = zoomForRadius(p.fixedRadiusMiles!, p.center.lat, pixelRadius);
-      map.setView([p.center.lat, p.center.lng], z, { animate: true });
-    } else if (p.spanDeg) {
+    const wasFocused = prevFocusedRef.current;
+    const nowFocused = !!p.focused;
+    // Leaflet's zoom animation only survives short hops. With `animate: true`
+    // and a destination outside the current viewport it starts a CSS transition
+    // whose `transitionend` never arrives, so `_animatingZoom` stays true and the
+    // map silently keeps the OLD view forever. Tapping "locate me" while the
+    // saved area is in another city hits exactly that. Animate only when the
+    // destination is already on screen; otherwise jump.
+    const goTo = (lat: number, lng: number, zoom: number) => {
+      const animate =
+        map.getBounds().contains([lat, lng] as any) && Math.abs(zoom - map.getZoom()) <= 3;
+      map.setView([lat, lng], zoom, { animate });
+    };
+    const applySpan = () => {
+      if (!p.spanDeg) return;
       const z = Math.round(14 - Math.log2(p.spanDeg / 0.04));
-      map.setView([p.center.lat, p.center.lng], Math.max(3, Math.min(18, z)), { animate: true });
+      goTo(p.center.lat, p.center.lng, Math.max(3, Math.min(18, z)));
+    };
+    if (fixedMode) {
+      goTo(p.center.lat, p.center.lng, zoomForRadius(p.fixedRadiusMiles!, p.center.lat, pixelRadius));
+    } else if (nowFocused && !wasFocused) {
+      // Opening a post: stash the viewer's current pan/zoom, then fly in tight.
+      const c = map.getCenter();
+      savedViewRef.current = { lat: c.lat, lng: c.lng, zoom: map.getZoom() };
+      applySpan();
+    } else if (!nowFocused && wasFocused && savedViewRef.current) {
+      // Closing the post: return to exactly where they were before opening it,
+      // instead of resetting to the wide default radius view.
+      const s = savedViewRef.current;
+      savedViewRef.current = null;
+      goTo(s.lat, s.lng, s.zoom);
+    } else {
+      applySpan();
     }
+    prevFocusedRef.current = nowFocused;
     redraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.recenterToken, props.spanDeg, props.fixedRadiusMiles, pixelRadius]);

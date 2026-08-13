@@ -1,10 +1,14 @@
-// Single import point for data access. Swap the implementation here
-// (or via EXPO_PUBLIC_DATA_SOURCE) when the Supabase backend is ready.
+// Single import point for data access. EXPO_PUBLIC_DATA_SOURCE selects the
+// in-memory development backend or the production Supabase implementation.
 import { mockApi } from "./mock";
 import type {
   CancelReason,
   ChatThread,
   DiscoverFilter,
+  Friend,
+  FriendRequest,
+  FriendState,
+  LatLng,
   Message,
   Notification,
   Order,
@@ -12,6 +16,8 @@ import type {
   PublicNote,
   PublicNoteReplyTo,
   Rating,
+  RatingDirection,
+  RatingEntry,
   UnreadCounts,
   User,
 } from "./types";
@@ -23,6 +29,11 @@ export type HerebyApi = {
   // discover
   listPosts(filter?: DiscoverFilter): Promise<Post[]>;
   getPost(id: string): Promise<Post | null>;
+  /** A post + its author, readable WITHOUT a session — this backs the
+   *  shared-link landing page. Because it needs no auth it deliberately serves
+   *  exactly one post by id (never a list) and only the author's public profile
+   *  fields, so an anonymous caller can't enumerate the board. See 0025. */
+  getPublicActivity(id: string): Promise<{ post: Post; author: User } | null>;
   createPost(input: Omit<Post, "id" | "postedAt">): Promise<Post>;
   /** Edit a post the signed-in user authored. Only mutable content fields are
    *  accepted (not id/authorId/postedAt/seatsTaken). Backend must reject if
@@ -41,11 +52,16 @@ export type HerebyApi = {
         | "priceCentsPerHour"
         | "priceMode"
         | "budgetCents"
+        | "karmaPoints"
+        | "tips"
+        | "paymentNote"
         | "cancellationFeeCents"
         | "skillLevel"
         | "skillMode"
         | "seats"
+        | "minToStart"
         | "startAt"
+        | "latestStartAt"
         | "endAt"
         | "location"
         | "locationName"
@@ -53,6 +69,13 @@ export type HerebyApi = {
       >
     >,
   ): Promise<Post>;
+
+  /** The signed-in user's Karma Point balance. Spent one at a time on
+   *  Partnering posts and earned back by turning up and helping. Read
+   *  separately from the profile because it moves without the user editing
+   *  anything — a cached copy in the auth store would go stale the moment
+   *  someone else's order completes. */
+  getKarmaBalance(): Promise<number>;
 
   // posts I authored ("My Post" tab). Each carries `seatsTaken` so the UI can
   // show "Waiting" (0 joined) vs "N joined". Auto-matching (Phase 4) will fill
@@ -74,14 +97,23 @@ export type HerebyApi = {
    *  transient `locating` state while the device queries GPS in the
    *  background. Pair with `resolveLocationCheckIn`. */
   startLocationCheckIn(orderId: string): Promise<Order>;
-  /** GPS matched the viewer within ~100m of the venue → confirm their own
-   *  presence. Unlocks manual check-in for helping others. */
-  resolveLocationCheckIn(orderId: string): Promise<Order>;
+  /** Hand the device's GPS fix to the server, which decides. Inside
+   *  `CHECK_IN_RADIUS_METERS` of the venue the viewer's side becomes
+   *  `confirmed` (and manual check-in unlocks); outside it — or with a `null`
+   *  coord, meaning the device couldn't get a fix at all — the side is put back
+   *  to `pending` so the button is tappable again. Never throws for "too far":
+   *  inspect the returned order to see which happened. The distance is measured
+   *  server-side so a patched client can't simply claim it arrived. */
+  resolveLocationCheckIn(orderId: string, coord: LatLng | null): Promise<Order>;
   /** After the viewer is present, vouch for another roster member (the
    *  counterpart or a group participant) who hasn't checked in yet. */
   manualCheckIn(orderId: string, targetUserId: string): Promise<Order>;
-  /** Cancel an order before it starts (respects the 12-h policy at UI layer). */
+  /** Cancel an order before it starts (respects the 12-h policy at UI layer).
+   *  Server marks a cancellation fee against the taker if within 3h of start. */
   cancelOrder(orderId: string, by: string, reason: CancelReason): Promise<Order>;
+  /** Author scraps their whole post: cascade-cancels every live order (free,
+   *  full refund) and notifies each participant the activity was cancelled. */
+  cancelPost(postId: string): Promise<void>;
   /** Manually mark an order completed (used when "Done" is tapped after the end time). */
   completeOrder(orderId: string): Promise<Order>;
   /** Auto-finalize any order whose `endAt + 30min` has passed and which is
@@ -175,6 +207,46 @@ export type HerebyApi = {
 
   // user lookup
   getUser(id: string): Promise<User | null>;
+  /** The individual reviews behind a profile's two rating tiles.
+   *
+   *  `received` is public — a reputation nobody can inspect isn't a
+   *  reputation. `given` is self-only and the SERVER enforces it (asking for
+   *  someone else's given list throws), so this is not a UI-only rule. */
+  listRatings(userId: string, direction: RatingDirection): Promise<RatingEntry[]>;
+
+  // friends
+  /** People you've completed an activity with and both confirmed check-in for.
+   *  Sorted by name — this is an address book, not a feed. */
+  listFriends(): Promise<Friend[]>;
+  /** Incoming asks only. Outgoing ones show as "Requested" on that person's
+   *  profile, which is all the tracking they warrant. */
+  listFriendRequests(): Promise<FriendRequest[]>;
+  /** Where the viewer stands with one person, for the profile button. */
+  getFriendState(userId: string): Promise<FriendState>;
+  /** Throws when you haven't actually shown up together. Returns the new state,
+   *  which is `friends` (not `outgoing`) when their ask was already in flight. */
+  sendFriendRequest(userId: string): Promise<FriendState>;
+  acceptFriendRequest(userId: string): Promise<FriendState>;
+  /** Also cancels your own outgoing ask. Silent — no notification either way. */
+  declineFriendRequest(userId: string): Promise<FriendState>;
+  removeFriend(userId: string): Promise<FriendState>;
+  /** Drop a post's share blurb into each friend's 1-on-1 chat. Returns how many
+   *  actually went out. */
+  shareToFriends(postId: string, friendIds: string[]): Promise<number>;
+
+  // push subscriptions
+  /** Register this browser/device for OS-level notifications. Upserts on
+   *  `endpoint`, so calling it on every launch is both safe and expected —
+   *  push endpoints rotate, and a shared laptop can change hands. */
+  savePushSubscription(sub: {
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string;
+  }): Promise<void>;
+  /** Stop delivering to one device. Keyed by endpoint because that's the only
+   *  handle the browser hands back to the client. */
+  deletePushSubscription(endpoint: string): Promise<void>;
 };
 
 // Data-source switch. Default is the in-memory mock. Set

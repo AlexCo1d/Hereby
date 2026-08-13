@@ -9,6 +9,111 @@ must stay synchronized with domain types, the `HerebyApi` interface, and
 ordered Supabase migrations; a mismatch between this document and runtime
 behavior is a defect.
 
+## Product mission and goal
+
+Hereby helps campus students turn nearby intent into real-world activity. A
+student should be able to open the App, see something useful or interesting
+happening nearby, join or publish it with minimal coordination, verify that the
+meeting happened, and decide whether to reconnect with the people involved.
+
+The target user is a verified college student looking for one of three things:
+
+- a Partner for a shared activity, represented by Karma rather than cash;
+- an Offer from someone willing to help at an hourly rate; or
+- a Seek request with a total cash budget for the requested help.
+
+The product goal is a trustworthy local loop, not an engagement feed:
+
+1. Make nearby opportunities visible at the moment they are actionable.
+2. Reduce the work required to organize, confirm, and attend an activity.
+3. Build trust through campus identity, explicit acceptance, GPS/manual
+   presence, mutual ratings, privacy boundaries, and completed-activity
+   friendship rules.
+4. Support both social participation and practical mutual help without taking
+   custody of cash in the MVP.
+5. Deliver a reproducible Web/PWA launch beta while keeping the same Expo
+   codebase ready for iOS and Android validation.
+
+Success for the launch beta means two independent users can complete the whole
+journey safely: authenticate, onboard, discover or publish, request and accept,
+communicate, check in, complete, rate, and reconnect. The items in Known launch
+blockers must be resolved and covered by multi-account tests before the product
+is treated as production-ready.
+
+## Product boundaries
+
+- Hereby is not a general social-media feed or a cold-DM network. Discovery is
+  organized around nearby posts with a real time, place, and intent.
+- Hereby does not process or escrow cash in the MVP. Offer and Seek prices are
+  coordination terms; users settle cash directly.
+- Public activity links are read-only. Authentication and the applicable
+  capability rules are required before a visitor can act.
+- The Landing explains the product and sends people to the App; it does not
+  implement authentication, activity, order, or payment behavior itself.
+
+## End-to-end product logic
+
+The primary product loop is:
+
+```text
+visitor
+  -> email OTP and session
+  -> profile, interests, and local area
+  -> discover/search/Radar or publish a post
+  -> request to join
+  -> host accepts and an order/roster is established
+  -> participants coordinate through chat and notifications
+  -> GPS or permitted manual check-in verifies attendance
+  -> lifecycle finalizes the activity or records cancellation/no-show/dispute
+  -> eligible participants rate one another
+  -> completed and present participants may become friends and reconnect
+```
+
+The main state and value rules are:
+
+- A post combines `kind` (`partner | offer | seek`) with `format`
+  (`one_on_one | activity | event`). Kind controls value semantics; format
+  controls participation semantics.
+- Joining creates a pending request. Acceptance establishes the relationship
+  that unlocks participant chat and later attendance/rating behavior.
+- Posts and orders advance through explicit server-owned lifecycle states;
+  clients render those states and call RPCs rather than inventing transitions.
+- Check-in is constrained by time, distance, role, and roster rules. Current
+  group-consistency gaps are documented below and must not be assumed fixed.
+- Clean Partner completion transfers Karma. Offer and Seek cash is not moved by
+  Hereby. Cancellation/refund behavior must follow the documented lifecycle.
+- Ratings are tied to eligible completed participation. Friendship requires a
+  completed shared activity with both users present.
+- Notifications, public notes, sharing, Web Push, calendar export, and PWA
+  installation support the core loop; they do not replace its permission and
+  lifecycle checks.
+
+## Implementation logic
+
+The UI is separated from storage and server behavior by one interface:
+
+```text
+Expo Router screens and reusable components
+  -> services/api.ts
+     -> services/mock/       local deterministic development backend
+     -> services/supabase/   production HerebyApi implementation
+        -> Supabase Auth, RLS tables/views, RPCs, Storage, and Edge Functions
+```
+
+- Screens import the selected `HerebyApi` only through `services/api.ts`. The
+  mock and Supabase adapters must remain behaviorally aligned.
+- `services/types.ts` defines shared domain and wire types. Viewer-relative
+  data must be recomputed per authenticated user rather than cached globally.
+- Security-critical validation, authorization, state transitions, check-in,
+  ratings, privacy, and value transfer belong in Postgres/RPC/RLS logic, not
+  only in client controls.
+- Supabase migrations are ordered and append-only. A deployed migration is
+  never edited to change production behavior; a new migration supersedes it.
+- Web and native share product logic but use platform-specific maps: Leaflet on
+  Web and `react-native-maps` on iOS/Android, both with OSM tiles.
+- The Landing is a separate framework-free static build under `landing/`. The
+  Expo Web/PWA output and Landing output deploy independently.
+
 ## Current status
 
 The app is a launch beta, not a completed production release. The main product
@@ -34,6 +139,8 @@ Implemented:
 - Karma for Partner posts; hourly rates for Offers; total budgets for Seeks.
 - Supabase RLS/RPC backend, public-profile privacy boundary, and private house
   account markers for cold-start content.
+- Static Hereby marketing Landing at `landing.herebyhub.com`, with product
+  story, Radar explanation, current App screenshots, and CTA links to the App.
 
 ## Feature source index
 
@@ -53,6 +160,7 @@ principal entry points, not every supporting component.
 | Web Push and PWA | Push subscription/dispatch, install guidance, service worker, and calendar export | [Push opt-in](components/common/PushOptInCard.tsx), [Web Push client](services/webPush.ts), [service worker](public/sw.js), [push migration](supabase/migrations/0030_push_subscriptions.sql), [push Edge Function](supabase/functions/web-push/index.ts), [calendar service](services/calendar.ts) |
 | Pricing and Karma | Partner posts use Karma, Offers use hourly cash rate, Seeks use total cash budget | [Domain types](services/types.ts), [post editor](app/post/new.tsx), [Karma migration](supabase/migrations/0031_karma.sql) |
 | Backend boundary and privacy | UI selects mock or Supabase through one API boundary; profiles and seed identities use restricted views/tables | [API selector](services/api.ts), [mock API](services/mock/index.ts), [Supabase API](services/supabase/api.ts), [seed accounts](supabase/migrations/0032_seed_accounts.sql), [public profiles](supabase/migrations/0033_public_profiles.sql), [authenticated privacy](supabase/migrations/0034_public_profiles_authenticated_only.sql) |
+| Marketing Landing | Static marketing site at `landing.herebyhub.com`; CTA links open the App at `herebyhub.com` | [Landing HTML](landing/src/index.html), [styles](landing/src/styles.css), [interactions/config](landing/src/main.js), [build](landing/build.mjs), [Netlify configuration](landing/netlify.toml) |
 
 ## Locked current behavior
 
@@ -113,6 +221,7 @@ that leaves App behavior unchanged.
 | Date | User-visible functionality change | Status | Code and database links |
 | --- | --- | --- | --- |
 | 2026-08-11 | Established the launch-beta functionality baseline represented by the Current status and Feature source index sections. No runtime behavior changed in this documentation cleanup. | Baseline | [API boundary](services/api.ts), [domain/API types](services/types.ts), [Supabase API](services/supabase/api.ts), [ordered migrations](supabase/migrations/) |
+| 2026-08-13 | Added the current Hereby marketing Landing source and assets to the main repository, preserving its product story, gallery, Radar sections, and App CTA. | Baseline | [Landing HTML](landing/src/index.html), [styles](landing/src/styles.css), [interactions/config](landing/src/main.js), [build](landing/build.mjs) |
 
 ## Stack
 
@@ -121,7 +230,8 @@ that leaves App behavior unchanged.
 - NativeWind/Tailwind and Zustand/AsyncStorage
 - Supabase Auth, Postgres, RLS, RPCs, Storage, and Deno Edge Functions
 - OSM tiles; Leaflet on Web; `react-native-maps` on iOS/Android
-- Netlify for the exported Web/PWA build
+- Framework-free HTML/CSS/JavaScript for the marketing Landing
+- Netlify for the exported Web/PWA build and the Landing site
 
 Write Expo code against the exact SDK 54 documentation linked from
 `AGENTS.md`.
@@ -132,6 +242,7 @@ Write Expo code against the exact SDK 54 documentation linked from
 app/                       Expo Router screens
 components/                reusable UI, map, message, and post components
 constants/                 shared visual tokens
+landing/                   static marketing site and its independent build
 .nvmrc                     verified Node version for local development
 .gitattributes             cross-platform LF and binary-file rules
 services/api.ts            UI-to-data boundary (`HerebyApi`)
@@ -215,6 +326,7 @@ npm run web
 npm run typecheck
 npm run check:unused
 npm run build:web
+npm run build:landing
 ```
 
 Use `npm run android` for Android. iOS native testing requires macOS/Xcode or an
@@ -223,6 +335,30 @@ environment variables are inlined into the bundle and Metro caches transforms.
 
 The Web build command exports to `dist/`, applies the mobile viewport/SEO/PWA
 patch, and writes the Netlify SPA fallback.
+
+## Landing website
+
+The marketing site lives in `landing/` and builds independently from the Expo
+App. It has no runtime dependencies or framework. Its canonical public URL is
+`https://landing.herebyhub.com/`, and CTA links are configured in
+[`landing/src/main.js`](landing/src/main.js) to open `https://herebyhub.com`.
+
+```bash
+npm run dev:landing
+npm run build:landing
+npm run preview:landing
+```
+
+The build copies `landing/src/` into `landing/dist/` and also creates an
+inlined `index.standalone.html`. The generated `dist/`, Netlify machine state,
+and local tooling caches are ignored. Deploy the Landing from its own directory
+so its nested Netlify configuration is selected:
+
+```bash
+cd landing
+npm run build
+npx netlify deploy --dir=dist --prod
+```
 
 ## Supabase and deployment
 

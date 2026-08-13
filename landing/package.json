@@ -1,0 +1,15 @@
+{
+  "name": "hereby-landing",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Hereby marketing landing page — static, no framework.",
+  "engines": {
+    "node": ">=20.19.4 <23"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "npx -y serve -s src -l 4601",
+    "preview": "npm run build && npx -y serve -s dist -l 4602"
+  }
+}

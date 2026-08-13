@@ -12,7 +12,10 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "check:unused": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
-    "build:web": "expo export -p web --clear && node scripts/postexport.js"
+    "build:web": "expo export -p web --clear && node scripts/postexport.js",
+    "dev:landing": "npm --prefix landing run dev",
+    "build:landing": "npm --prefix landing run build",
+    "preview:landing": "npm --prefix landing run preview"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",

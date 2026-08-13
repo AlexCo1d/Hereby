@@ -1,0 +1,18 @@
+# Paths here are relative to THIS file, i.e. to landing/. There is deliberately
+# no `base` key: we deploy from inside this directory with
+# `netlify deploy --dir=dist`, and a `base` would make the CLI look for
+# landing/landing and refuse to run. Only add one back if the site is ever
+# wired to a Git repo whose root is the monorepo rather than this folder.
+[build]
+  command = "node build.mjs"
+  publish = "dist"
+
+[[headers]]
+  for = "/gallery/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/*.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"

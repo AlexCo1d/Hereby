@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Hereby — Unlock Your Campus</title>
+<meta name="description" content="Stop awkward small talk. Find your people through stuff happening right now. Hereby connects verified campus students in seconds." />
+<meta name="theme-color" content="#FF6B35" />
+<!-- Same icon files the app ships, so the two tabs are indistinguishable in a
+     browser's tab strip / bookmark bar. .ico first for old Safari & Windows
+     pinned sites; the 256px PNG is what modern browsers actually pick. -->
+<link rel="icon" href="favicon.ico" sizes="any" />
+<link rel="icon" type="image/png" href="icon-256.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="canonical" href="https://landing.herebyhub.com/" />
+<meta property="og:url" content="https://landing.herebyhub.com/" />
+<meta property="og:site_name" content="Hereby" />
+<meta property="og:title" content="Hereby — Unlock Your Campus" />
+<meta property="og:description" content="Need a tennis buddy? Short a player for board games? Hereby connects you with nearby students in seconds." />
+<meta property="og:type" content="website" />
+<meta property="og:image" content="https://landing.herebyhub.com/icon-256.png" />
+<meta property="og:image:alt" content="Hereby" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<!-- ============ NAV ============ -->
+<nav class="nav hidden" id="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top"><span class="h">H</span>ereby<i class="dot"></i></a>
+    <div class="nav-links">
+      <a href="#radar">Radar</a>
+      <a href="#app">The app</a>
+      <a href="#why">Why Hereby</a>
+      <a href="#how">How it works</a>
+    </div>
+    <a class="btn sm" data-app-link>Get Early Access</a>
+  </div>
+</nav>
+
+<!-- ============ BLOCK 1 — HERO ============ -->
+<section class="hero" id="top">
+  <div class="hero-sticky">
+    <div class="hero-media" id="heroMedia">
+      <video autoplay muted loop playsinline preload="auto">
+        <source src="gallery/campus-life.mp4" type="video/mp4" />
+      </video>
+      <div class="hero-scrim"></div>
+    </div>
+
+    <div class="hero-copy" id="heroCopy">
+      <h1>Stop awkward<br />small talk.</h1>
+      <p class="hero-sub">
+        Need a tennis buddy? Short a player for board games? Or just need a hand moving a couch?
+        Hereby connects you with nearby students in seconds.
+      </p>
+      <div class="hero-cta">
+        <a class="btn" data-app-link>🚀 See What's Happening Near You</a>
+        <a class="btn ghost" href="#radar">Take a look first</a>
+      </div>
+    </div>
+
+    <div class="scroll-hint"><span></span>Scroll</div>
+  </div>
+</section>
+
+<!-- ============ STATEMENT ============ -->
+<section class="statement">
+  <div class="narrow">
+    <h2 class="rv">Find your people through<br /><span class="hl">stuff happening right now.</span></h2>
+    <p class="lede rv d1">
+      Not another feed. Not another networking app. Just the eight people within a five-minute
+      walk who want to do the same thing you do, in the next couple of hours.
+    </p>
+  </div>
+</section>
+
+<!-- ============ BLOCK 2 — LIVE RADAR ============ -->
+<section class="panel" id="radar">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow rv">Live Radar</p>
+      <h2 class="rv d1">What's on campus,<br />in the next 3 hours.</h2>
+      <p class="sub rv d2">
+        Radar ranks what's nearby against the things you actually care about — your tags, your
+        walking distance, your free window. No scrolling required.
+      </p>
+    </div>
+
+    <div class="radar-grid">
+      <div class="radar rv">
+        <div class="radar-sweep"></div>
+        <div class="radar-ring r4"></div>
+        <div class="radar-ring r3"></div>
+        <div class="radar-ring r2"></div>
+        <div class="radar-ring r1"></div>
+        <div class="radar-pulse"></div>
+        <div class="radar-pulse p2"></div>
+        <div class="radar-pulse p3"></div>
+        <div class="radar-core">H</div>
+        <div class="blip b1">🎾 <b>2 min</b> · Campus Rec</div>
+        <div class="blip b2">🎮 <b>Right now</b> · Dorm B</div>
+        <div class="blip b3">📚 <b>4 min</b> · Library</div>
+      </div>
+
+      <div class="cards rv d2" id="cards">
+        <article class="card hot">
+          <div class="card-top"><span class="chip sport">Sports</span></div>
+          <h4>Looking for a tennis buddy @ Campus Rec</h4>
+          <div class="card-meta">
+            <span>Tonight · 7:00 PM</span>
+            <span class="reward">🪙 1 pt + Ice Latte ☕️</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-top"><span class="chip game">Gaming</span></div>
+          <h4>Need +1 for Overcooked in Dorm B</h4>
+          <div class="card-meta">
+            <span>Right now</span>
+            <span class="reward">🪙 1 pt + Gatorade 🥤</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-top"><span class="chip study">Study</span></div>
+          <h4>Late-night CS 101 debugging @ Library</h4>
+          <div class="card-meta">
+            <span>Next 2 hrs</span>
+            <span class="reward">🪙 3 pts · Radar boosted</span>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <p class="locked rv d3">
+      <svg width="13" height="15" viewBox="0 0 13 15" fill="none" aria-hidden="true">
+        <path d="M3 6V4a3.5 3.5 0 1 1 7 0v2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+        <rect x="1" y="6" width="11" height="8" rx="2.4" stroke="currentColor" stroke-width="1.3"/>
+      </svg>
+      Only visible to verified students.
+    </p>
+  </div>
+</section>
+
+<!-- ============ APP SHOWCASE ============ -->
+<section class="showcase" id="app">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow rv">Inside the app</p>
+      <h2 class="rv d1">Everything happens<br />in three taps.</h2>
+      <p class="sub rv d2">Open the map, join the thread, show up. That's the whole app — no feed to scroll, no profile to polish.</p>
+    </div>
+
+    <div class="shots">
+      <div class="shot rv d1">
+        <div class="phone"><img src="gallery/app-discover.jpg" width="540" height="1169" alt="Hereby discover map with nearby activities" loading="lazy" /></div>
+        <h3>See who's around</h3>
+        <p>Every open activity within your walking radius, pinned on one map.</p>
+      </div>
+      <div class="shot rv d2">
+        <div class="phone"><img src="gallery/app-thread.jpg" width="540" height="1169" alt="Hereby group chat for an activity" loading="lazy" /></div>
+        <h3>Sort it out in chat</h3>
+        <p>Each activity gets its own group thread. Who's bringing what, who's running late.</p>
+      </div>
+      <div class="shot rv d3">
+        <div class="phone"><img src="gallery/app-order.jpg" width="540" height="1169" alt="Hereby check-in screen" loading="lazy" /></div>
+        <h3>Show up, check in</h3>
+        <p>One tap when you arrive. Everyone sees who made it — no ghosting.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ BLOCK 3 — NO-FRICTION PITCH ============ -->
+<section class="pitch" id="why">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow rv">No friction</p>
+      <h2 class="rv d1">No fake networking.<br />Just do stuff together.</h2>
+      <p class="sub rv d2">Everything here starts with something real to do, and ends with someone you'd actually text again.</p>
+    </div>
+
+    <div class="cols">
+      <div class="col rv d1">
+        <div class="ico">🎯</div>
+        <h3>Purpose-driven</h3>
+        <p>Skip the awkward intro. You're meeting up for a real reason — a quick workout, a game, or a small favor.</p>
+      </div>
+      <div class="col rv d2">
+        <div class="ico">🎁</div>
+        <h3>Micro-bounties</h3>
+        <p>Earn karma points or swap extra snacks, drinks, and campus merch. It's neighborly, not commercial.</p>
+      </div>
+      <div class="col rv d3">
+        <div class="ico">🛡️</div>
+        <h3>100% student verified</h3>
+        <p>Only .edu emails allowed. Public-zone meetups only. Safe, local, and chill.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ BLOCK 4 — HOW IT WORKS ============ -->
+<section class="steps" id="how">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow rv">Three steps</p>
+      <h2 class="rv d1">Under a minute, start to done.</h2>
+    </div>
+
+    <div class="step-grid">
+      <div class="step rv">
+        <div class="num">1</div>
+        <h3>Drop in</h3>
+        <p>Log in with your .edu email and claim your starting karma points. No password, no profile-building marathon.</p>
+        <div class="karma-pill"><span>🪙</span><span><span data-karma>20</span> starting karma points</span></div>
+      </div>
+      <div class="step rv d1">
+        <div class="num">2</div>
+        <h3>Check the radar</h3>
+        <p>See what's happening within a five-minute walk — or post your own quest with a coffee tip attached.</p>
+      </div>
+      <div class="step rv d2">
+        <div class="num">3</div>
+        <h3>Meet &amp; swap</h3>
+        <p>Meet in public campus spots, check in when you both arrive, get it done, and build your local circle.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ BLOCK 5 — FINAL CTA + FOOTER ============ -->
+<section class="final">
+  <div class="narrow">
+    <p class="eyebrow rv">Your campus, unlocked</p>
+    <h2 class="rv d1">Somebody nearby is already doing it.</h2>
+    <p class="lede rv d2">Verify once with your .edu email. The radar does the rest.</p>
+    <a class="btn rv d3" data-app-link>🚀 See What's Happening Near You</a>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <a class="brand" href="#top"><span class="h">H</span>ereby<i class="dot"></i></a>
+      <div class="foot-links">
+        <a href="#radar">Radar</a>
+        <a href="#app">The app</a>
+        <a href="#why">Why Hereby</a>
+        <a href="#how">How it works</a>
+        <a href="mailto:hello@herebyhub.com">Contact</a>
+      </div>
+    </div>
+    <p class="research">
+      A student-led campus research project. Hereby charges no platform fee. Meetups happen in
+      public campus zones; all accounts are verified with a .edu email address.
+      © <span id="yr">2026</span> Hereby.
+    </p>
+  </div>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>

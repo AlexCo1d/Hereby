@@ -34,6 +34,8 @@ Implemented:
 - Karma for Partner posts; hourly rates for Offers; total budgets for Seeks.
 - Supabase RLS/RPC backend, public-profile privacy boundary, and private house
   account markers for cold-start content.
+- Static Hereby marketing Landing at `landing.herebyhub.com`, with product
+  story, Radar explanation, current App screenshots, and CTA links to the App.
 
 ## Feature source index
 
@@ -53,6 +55,7 @@ principal entry points, not every supporting component.
 | Web Push and PWA | Push subscription/dispatch, install guidance, service worker, and calendar export | [Push opt-in](components/common/PushOptInCard.tsx), [Web Push client](services/webPush.ts), [service worker](public/sw.js), [push migration](supabase/migrations/0030_push_subscriptions.sql), [push Edge Function](supabase/functions/web-push/index.ts), [calendar service](services/calendar.ts) |
 | Pricing and Karma | Partner posts use Karma, Offers use hourly cash rate, Seeks use total cash budget | [Domain types](services/types.ts), [post editor](app/post/new.tsx), [Karma migration](supabase/migrations/0031_karma.sql) |
 | Backend boundary and privacy | UI selects mock or Supabase through one API boundary; profiles and seed identities use restricted views/tables | [API selector](services/api.ts), [mock API](services/mock/index.ts), [Supabase API](services/supabase/api.ts), [seed accounts](supabase/migrations/0032_seed_accounts.sql), [public profiles](supabase/migrations/0033_public_profiles.sql), [authenticated privacy](supabase/migrations/0034_public_profiles_authenticated_only.sql) |
+| Marketing Landing | Static marketing site at `landing.herebyhub.com`; CTA links open the App at `herebyhub.com` | [Landing HTML](landing/src/index.html), [styles](landing/src/styles.css), [interactions/config](landing/src/main.js), [build](landing/build.mjs), [Netlify configuration](landing/netlify.toml) |
 
 ## Locked current behavior
 
@@ -113,6 +116,7 @@ that leaves App behavior unchanged.
 | Date | User-visible functionality change | Status | Code and database links |
 | --- | --- | --- | --- |
 | 2026-08-11 | Established the launch-beta functionality baseline represented by the Current status and Feature source index sections. No runtime behavior changed in this documentation cleanup. | Baseline | [API boundary](services/api.ts), [domain/API types](services/types.ts), [Supabase API](services/supabase/api.ts), [ordered migrations](supabase/migrations/) |
+| 2026-08-13 | Added the current Hereby marketing Landing source and assets to the main repository, preserving its product story, gallery, Radar sections, and App CTA. | Baseline | [Landing HTML](landing/src/index.html), [styles](landing/src/styles.css), [interactions/config](landing/src/main.js), [build](landing/build.mjs) |
 
 ## Stack
 
@@ -121,7 +125,8 @@ that leaves App behavior unchanged.
 - NativeWind/Tailwind and Zustand/AsyncStorage
 - Supabase Auth, Postgres, RLS, RPCs, Storage, and Deno Edge Functions
 - OSM tiles; Leaflet on Web; `react-native-maps` on iOS/Android
-- Netlify for the exported Web/PWA build
+- Framework-free HTML/CSS/JavaScript for the marketing Landing
+- Netlify for the exported Web/PWA build and the Landing site
 
 Write Expo code against the exact SDK 54 documentation linked from
 `AGENTS.md`.
@@ -132,6 +137,7 @@ Write Expo code against the exact SDK 54 documentation linked from
 app/                       Expo Router screens
 components/                reusable UI, map, message, and post components
 constants/                 shared visual tokens
+landing/                   static marketing site and its independent build
 .nvmrc                     verified Node version for local development
 .gitattributes             cross-platform LF and binary-file rules
 services/api.ts            UI-to-data boundary (`HerebyApi`)
@@ -215,6 +221,7 @@ npm run web
 npm run typecheck
 npm run check:unused
 npm run build:web
+npm run build:landing
 ```
 
 Use `npm run android` for Android. iOS native testing requires macOS/Xcode or an
@@ -223,6 +230,30 @@ environment variables are inlined into the bundle and Metro caches transforms.
 
 The Web build command exports to `dist/`, applies the mobile viewport/SEO/PWA
 patch, and writes the Netlify SPA fallback.
+
+## Landing website
+
+The marketing site lives in `landing/` and builds independently from the Expo
+App. It has no runtime dependencies or framework. Its canonical public URL is
+`https://landing.herebyhub.com/`, and CTA links are configured in
+[`landing/src/main.js`](landing/src/main.js) to open `https://herebyhub.com`.
+
+```bash
+npm run dev:landing
+npm run build:landing
+npm run preview:landing
+```
+
+The build copies `landing/src/` into `landing/dist/` and also creates an
+inlined `index.standalone.html`. The generated `dist/`, Netlify machine state,
+and local tooling caches are ignored. Deploy the Landing from its own directory
+so its nested Netlify configuration is selected:
+
+```bash
+cd landing
+npm run build
+npx netlify deploy --dir=dist --prod
+```
 
 ## Supabase and deployment
 
